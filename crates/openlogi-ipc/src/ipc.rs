@@ -194,7 +194,10 @@ pub use succession::Identity;
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `ActionRingIcon` gains seventeen developer glyphs after `Channel3`
+///      (`GitBranch` … `Brain`). [`Agent::play_haptic`] and [`HapticCue`]
+///      appended — a haptic pulse on demand, for scripts and editor hooks.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -963,6 +966,17 @@ pub enum ClientKind {
     Overlay,
 }
 
+/// A haptic pulse a client can ask the agent to play on a device.
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HapticCue {
+    /// The firm confirmation pulse the Actions Ring plays when a slot runs.
+    Confirm,
+    /// The light boundary tick the Actions Ring plays on hover.
+    Tick,
+}
+
 #[tarpc::service]
 pub trait Agent {
     /// Wire-protocol version, for the connect handshake.
@@ -1263,4 +1277,9 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Play one haptic pulse on the device at `route` now, outside any
+    /// Actions Ring session — for scripts and editor hooks that want to be
+    /// felt rather than seen. A device without HID++ `0x19b0`, or one whose
+    /// haptics are unavailable, answers with the matching [`WriteError`].
+    async fn play_haptic(route: DeviceRoute, cue: HapticCue) -> Result<(), WriteError>;
 }

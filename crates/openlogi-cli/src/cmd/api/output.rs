@@ -117,6 +117,35 @@ pub(super) fn devices(snapshot: &AgentSnapshot) -> Vec<Value> {
         .collect()
 }
 
+/// The first online device that reports haptic feedback, for commands that
+/// accept no explicit `--device`.
+pub(super) fn first_haptic_device(snapshot: &AgentSnapshot) -> Result<DeviceRoute, ApiError> {
+    if snapshot.status.inventory != InventoryHealth::Ready {
+        return Err(ApiError::new(
+            "inventory_not_ready",
+            "agent inventory is not ready; no device operation was attempted",
+        ));
+    }
+    let paired = snapshot.inventory.iter().flat_map(|inventory| {
+        inventory.paired.iter().filter_map(move |device| {
+            let haptic = device.capabilities.is_some_and(|caps| caps.haptic_feedback);
+            (device.online && haptic)
+                .then(|| DeviceRoute::for_slot(inventory, device.slot))
+                .flatten()
+        })
+    });
+    let standalone = snapshot.standalone.iter().filter_map(|device| {
+        let haptic = device.capabilities.is_some_and(|caps| caps.haptic_feedback);
+        (device.online && haptic).then(|| device.route())
+    });
+    paired.chain(standalone).next().ok_or_else(|| {
+        ApiError::new(
+            "device_not_found",
+            "no online device reports haptic feedback; pass --device",
+        )
+    })
+}
+
 pub(super) fn select_device(snapshot: &AgentSnapshot, id: &str) -> Result<DeviceRoute, ApiError> {
     if snapshot.status.inventory != InventoryHealth::Ready {
         return Err(ApiError::new(

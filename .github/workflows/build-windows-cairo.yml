@@ -1,0 +1,56 @@
+# Compila o OpenLogi (com o patch do Cairo) para Windows nos servidores
+# gratuitos do GitHub e publica o resultado como um zip para baixar.
+name: Build Windows (Cairo)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cairo]
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      # O .exe não depende do VC++ Redistributable (igual ao build oficial).
+      RUSTFLAGS: -C target-feature=+crt-static
+      # Otimização um pouco mais leve que a do release oficial, pra caber
+      # com folga no tempo dos servidores gratuitos.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cairo-windows-release
+
+      - name: Compilar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --target x86_64-pc-windows-msvc \
+            -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
+
+      - name: Montar a pasta do programa
+        shell: pwsh
+        run: |
+          $r = "target\x86_64-pc-windows-msvc\release"
+          New-Item -ItemType Directory -Force -Path stage\bin | Out-Null
+          Copy-Item "$r\openlogi-desktop.exe" stage\OpenLogi.exe
+          Copy-Item "$r\openlogi-overlay.exe" stage\openlogi-overlay.exe
+          Copy-Item "$r\openlogi-agent.exe" stage\openlogi-agent.exe
+          Copy-Item "$r\openlogi.exe" stage\bin\openlogi.exe
+          Get-ChildItem stage -Recurse -File | Format-Table FullName, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenLogi-Cairo-windows-x64
+          path: stage/
+          if-no-files-found: error

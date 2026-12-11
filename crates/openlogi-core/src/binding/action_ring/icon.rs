@@ -122,6 +122,40 @@ pub enum ActionRingIcon {
     Channel2,
     /// Easy-Switch channel 3 glyph.
     Channel3,
+    /// Git branch glyph.
+    GitBranch,
+    /// Git commit glyph.
+    GitCommit,
+    /// Pull request glyph.
+    GitPullRequest,
+    /// Source code glyph.
+    Code,
+    /// Curly braces glyph.
+    Braces,
+    /// Code file glyph.
+    FileCode,
+    /// Bot / AI agent glyph.
+    Bot,
+    /// Sparkles glyph.
+    Sparkles,
+    /// Magic wand glyph.
+    Wand,
+    /// Bug glyph.
+    Bug,
+    /// Package glyph.
+    Package,
+    /// Database glyph.
+    Database,
+    /// Container glyph.
+    Container,
+    /// Rename / edit-line glyph.
+    Rename,
+    /// Rocket / deploy glyph.
+    Rocket,
+    /// Workflow glyph.
+    Workflow,
+    /// Brain circuit / AI glyph.
+    Brain,
 }
 
 impl ActionRingIcon {
@@ -189,11 +223,28 @@ impl ActionRingIcon {
             Self::Channel1 => "action-icons/square-1.svg",
             Self::Channel2 => "action-icons/square-2.svg",
             Self::Channel3 => "action-icons/square-3.svg",
+            Self::GitBranch => "action-icons/git-branch.svg",
+            Self::GitCommit => "action-icons/git-commit-horizontal.svg",
+            Self::GitPullRequest => "action-icons/git-pull-request.svg",
+            Self::Code => "action-icons/code.svg",
+            Self::Braces => "action-icons/braces.svg",
+            Self::FileCode => "action-icons/file-code.svg",
+            Self::Bot => "action-icons/bot.svg",
+            Self::Sparkles => "action-icons/sparkles.svg",
+            Self::Wand => "action-icons/wand-sparkles.svg",
+            Self::Bug => "action-icons/bug.svg",
+            Self::Package => "action-icons/package.svg",
+            Self::Database => "action-icons/database.svg",
+            Self::Container => "action-icons/container.svg",
+            Self::Rename => "action-icons/pencil-line.svg",
+            Self::Rocket => "action-icons/rocket.svg",
+            Self::Workflow => "action-icons/workflow.svg",
+            Self::Brain => "action-icons/brain-circuit.svg",
         }
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 74] = [
         Self::Pointer,
         Self::Mouse,
         Self::Copy,
@@ -251,6 +302,23 @@ impl ActionRingIcon {
         Self::Channel1,
         Self::Channel2,
         Self::Channel3,
+        Self::GitBranch,
+        Self::GitCommit,
+        Self::GitPullRequest,
+        Self::Code,
+        Self::Braces,
+        Self::FileCode,
+        Self::Bot,
+        Self::Sparkles,
+        Self::Wand,
+        Self::Bug,
+        Self::Package,
+        Self::Database,
+        Self::Container,
+        Self::Rename,
+        Self::Rocket,
+        Self::Workflow,
+        Self::Brain,
     ];
 
     /// Stable catalog key used as this icon's accessible label.
@@ -312,6 +380,23 @@ impl ActionRingIcon {
             Self::Channel1 => "actions.easy_switch_channel_1",
             Self::Channel2 => "actions.easy_switch_channel_2",
             Self::Channel3 => "actions.easy_switch_channel_3",
+            Self::GitBranch => "action_ring.icon_git_branch",
+            Self::GitCommit => "action_ring.icon_git_commit",
+            Self::GitPullRequest => "action_ring.icon_git_pull_request",
+            Self::Code => "action_ring.icon_code",
+            Self::Braces => "action_ring.icon_braces",
+            Self::FileCode => "action_ring.icon_file_code",
+            Self::Bot => "action_ring.icon_bot",
+            Self::Sparkles => "action_ring.icon_sparkles",
+            Self::Wand => "action_ring.icon_wand",
+            Self::Bug => "action_ring.icon_bug",
+            Self::Package => "action_ring.icon_package",
+            Self::Database => "action_ring.icon_database",
+            Self::Container => "action_ring.icon_container",
+            Self::Rename => "action_ring.icon_rename",
+            Self::Rocket => "action_ring.icon_rocket",
+            Self::Workflow => "action_ring.icon_workflow",
+            Self::Brain => "action_ring.icon_brain",
         }
     }
 }

@@ -21,9 +21,10 @@ use openlogi_ipc::client::ProtocolSkew;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentStatus, BacklightObservation,
     ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget, FlowPairingCommandError,
-    FlowStatus, ForegroundApps, Generation, Identity, InventoryHealth, LockKeyObservation,
-    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
-    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    FlowStatus, ForegroundApps, Generation, HapticCue, Identity, InventoryHealth,
+    LockKeyObservation, MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION,
+    PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig,
+    SavedConfigVerdict,
 };
 use tarpc::client::RpcError;
 use tarpc::context::Context as TarpcContext;
@@ -318,6 +319,15 @@ impl Agent for TestAgent {
         _slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn play_haptic(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _cue: HapticCue,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must not play haptics")
     }
 
     async fn action_ring_activate(

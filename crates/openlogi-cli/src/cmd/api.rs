@@ -10,7 +10,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use openlogi_core::hid::{
     DeviceRoute, Dpi, EasySwitchSlot, HostConnection, ReportRate, SmartShiftMode, WriteError,
 };
-use openlogi_ipc::{AgentClient, AgentSnapshot};
+use openlogi_ipc::{AgentClient, AgentSnapshot, HapticCue};
 use serde_json::{Value, json};
 use tarpc::context;
 
@@ -18,7 +18,10 @@ use crate::agent;
 
 mod output;
 mod persistence;
-use output::{ApiError, devices, envelope, inventory_health, select_device, virtual_keyboard};
+use output::{
+    ApiError, devices, envelope, first_haptic_device, inventory_health, select_device,
+    virtual_keyboard,
+};
 use persistence::Save;
 
 /// Options shared by the JSON automation commands.
@@ -93,6 +96,59 @@ pub enum ApiCommand {
         #[arg(long, requires = "channel")]
         name: Option<String>,
     },
+    /// Play a haptic pattern on a mouse with haptic feedback (MX Master 4).
+    ///
+    /// Meant for scripts and editor hooks, such as a pulse when a coding
+    /// agent finishes. Without --device, the first online device that
+    /// reports haptic feedback plays it.
+    Haptic {
+        /// Exact opaque ID returned by `api devices`. Omit to use the first
+        /// online haptic device.
+        #[arg(long)]
+        device: Option<String>,
+        /// The pattern to play.
+        #[arg(long, value_enum, default_value_t = HapticPattern::Confirm)]
+        pattern: HapticPattern,
+    },
+}
+
+/// Haptic patterns `api haptic` can play, built from the device's two
+/// known waveforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum HapticPattern {
+    /// One firm pulse.
+    Confirm,
+    /// One light tick.
+    Tick,
+    /// Two firm pulses: something finished.
+    Done,
+    /// Three quick firm pulses: something needs you.
+    Attention,
+}
+
+impl HapticPattern {
+    /// The cues to play, in order, with the pause after each one.
+    fn steps(self) -> &'static [(HapticCue, u64)] {
+        match self {
+            Self::Confirm => &[(HapticCue::Confirm, 0)],
+            Self::Tick => &[(HapticCue::Tick, 0)],
+            Self::Done => &[(HapticCue::Confirm, 160), (HapticCue::Confirm, 0)],
+            Self::Attention => &[
+                (HapticCue::Confirm, 120),
+                (HapticCue::Confirm, 120),
+                (HapticCue::Confirm, 0),
+            ],
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Confirm => "confirm",
+            Self::Tick => "tick",
+            Self::Done => "done",
+            Self::Attention => "attention",
+        }
+    }
 }
 
 /// A partial SmartShift update; omitted fields are read from the device.
@@ -266,12 +322,38 @@ async fn execute(
             )
             .await
         }
+        ApiCommand::Haptic { device, pattern } => {
+            let route = match device.as_deref() {
+                Some(id) => select_device(&snapshot, id)?,
+                None => first_haptic_device(&snapshot)?,
+            };
+            haptic(client, route, pattern).await
+        }
     }?;
     if let Some(save) = save {
         save.commit(client).await?;
         result["persistence"] = json!("saved");
     }
     Ok(result)
+}
+
+/// Play `pattern` on the device at `route`, one cue at a time.
+async fn haptic(
+    client: &AgentClient,
+    route: DeviceRoute,
+    pattern: HapticPattern,
+) -> Result<Value, ApiError> {
+    for &(cue, pause_ms) in pattern.steps() {
+        agent::call(client.play_haptic(context::current(), route.clone(), cue)).await??;
+        if pause_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(pause_ms)).await;
+        }
+    }
+    Ok(json!({
+        "device": route.to_string(),
+        "pattern": pattern.name(),
+        "played": true,
+    }))
 }
 
 /// Ask the agent to load `config.toml` again after an edit made outside it.

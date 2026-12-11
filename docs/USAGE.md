@@ -127,7 +127,16 @@ openlogi api report-rate --device "$DEVICE_ID"
 openlogi api report-rate --device "$DEVICE_ID" --set 1000 --save
 openlogi api easy-switch --device "$DEVICE_ID"
 openlogi api easy-switch --device "$DEVICE_ID" --channel 2 --name "Work laptop"
+openlogi api haptic --pattern done
+openlogi api haptic --device "$DEVICE_ID" --pattern attention
 ```
+
+`openlogi api haptic` plays a pulse on a mouse with haptic feedback, such as
+the MX Master 4: `confirm` (one firm pulse, the default), `tick` (one light
+pulse), `done` (two pulses) or `attention` (three). Without `--device`, the
+first online device that reports haptic feedback plays it. It suits editor and
+agent hooks, for example a Claude Code `Stop` hook that runs
+`openlogi api haptic --pattern done` when the agent finishes a turn.
 
 Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
 the running agent to load the file again. The command takes no device ID and

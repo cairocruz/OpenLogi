@@ -32,7 +32,7 @@ use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
     BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
+    FlowPairingCommandError, Generation, HapticCue, Identity, LockKeyObservation, MonitorEvent,
     NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
     PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
@@ -598,6 +598,26 @@ impl Agent for AgentServer {
         session_id: u64,
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
+    }
+
+    async fn play_haptic(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        cue: HapticCue,
+    ) -> Result<(), WriteError> {
+        let waveform = match cue {
+            HapticCue::Confirm => HapticWaveform::DampStateChange,
+            HapticCue::Tick => HapticWaveform::SubtleCollision,
+        };
+        self.shared
+            .device(&route)
+            .run(HidppOperation::PlayHaptic, |c| async move {
+                openlogi_hid::play_haptic_on(&c, waveform).await?;
+                debug!(%route, ?cue, "play_haptic");
+                Ok(())
+            })
+            .await
     }
 }
 

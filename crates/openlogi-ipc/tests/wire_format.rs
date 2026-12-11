@@ -59,7 +59,7 @@ use openlogi_ipc::{
     AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
     ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
     FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
+    FlowStatus, ForegroundApps, FoundDevice, HapticCue, Identity, InventoryHealth, LockKeyChange,
     LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
     ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
     PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -527,6 +527,20 @@ fn easy_switch_channel_icons() {
     assert_wire(&ActionRingIcon::Channel1, "36");
     assert_wire(&ActionRingIcon::Channel2, "37");
     assert_wire(&ActionRingIcon::Channel3, "38");
+}
+
+/// The developer glyphs are unit variants appended after `Channel3`, so every
+/// earlier index is unchanged.
+#[test]
+fn developer_icons_follow_the_channel_icons() {
+    assert_wire(&ActionRingIcon::GitBranch, "39");
+    assert_wire(&ActionRingIcon::Brain, "49");
+}
+
+#[test]
+fn haptic_cue() {
+    assert_wire(&HapticCue::Confirm, "00");
+    assert_wire(&HapticCue::Tick, "01");
 }
 
 /// The agent identity is frozen: a helper from any build has to be able to
