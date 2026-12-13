@@ -129,6 +129,7 @@ fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
                 literal: true,
                 icon: openlogi_core::binding::ActionRingIcon::Copy,
                 items: Vec::new(),
+                image: None,
             },
         )]
         .into(),

@@ -225,6 +225,9 @@ pub struct ActionRingEntry {
     icon: Option<ActionRingIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    /// A picture file drawn in place of the icon, such as a logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     submenu: Vec<ActionRingEntry>,
 }
@@ -242,6 +245,8 @@ struct RawActionRingEntry {
     #[serde(default)]
     label: Option<String>,
     #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
     submenu: Vec<ActionRingEntry>,
 }
 
@@ -258,6 +263,7 @@ impl TryFrom<RawActionRingEntry> for ActionRingEntry {
             action,
             icon: raw.icon,
             label: raw.label,
+            image: raw.image.filter(|path| !path.trim().is_empty()),
             submenu: raw.submenu,
         };
         entry.check_submenu()?;
@@ -273,6 +279,7 @@ impl ActionRingEntry {
             action,
             icon: None,
             label: None,
+            image: None,
             submenu: Vec::new(),
         }
     }
@@ -292,6 +299,7 @@ impl ActionRingEntry {
             action: RingAction::open_submenu(),
             icon,
             label,
+            image: None,
             submenu: items,
         };
         entry.check_submenu()?;
@@ -348,6 +356,13 @@ impl ActionRingEntry {
     #[must_use]
     pub fn custom_label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+
+    /// A picture file the overlay draws in place of the icon, such as a
+    /// logo. A file that cannot be read shows nothing in its place.
+    #[must_use]
+    pub fn custom_image(&self) -> Option<&str> {
+        self.image.as_deref()
     }
 
     /// Consume the entry into its executable action and presentation

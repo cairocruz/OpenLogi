@@ -200,7 +200,8 @@ pub use succession::Identity;
 /// v48: [`ActionRingPresentation`] gains its submenu `items`;
 ///      [`Agent::action_ring_hover_item`] and [`Agent::action_ring_activate_item`]
 ///      appended.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// v49: [`ActionRingPresentation`] gains the picture file `image`.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -830,6 +831,8 @@ pub struct ActionRingPresentation {
     /// The submenu this slot fans out, in order; empty for a slot that runs
     /// an action. Items never carry items of their own.
     pub items: Vec<ActionRingPresentation>,
+    /// A picture file the overlay draws in place of `icon`, such as a logo.
+    pub image: Option<String>,
 }
 
 /// One request for the overlay helper to display an Actions Ring.

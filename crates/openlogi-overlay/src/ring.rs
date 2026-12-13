@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
     WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
-    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
+    WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
@@ -625,19 +625,13 @@ impl ActiveRing {
                         disc.bg(colors.slot)
                     }
                 })
-                .child(
-                    svg()
-                        .path(item.icon.asset_path())
-                        .size(px(glyph_size))
-                        .text_color(glyph),
-                )
+                .child(glyph_element(item, glyph_size, glyph))
                 .into_any_element(),
         )
     }
 
     fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
         let presentation = self.invocation.slots.get(&slot)?;
-        let icon_path = presentation.icon.asset_path();
         // A slot stays lit while one of its fanned items is aimed at.
         let selected = self.hovered.is_some_and(|aim| aim.slot == slot);
         let geometry = self.geometry();
@@ -681,7 +675,7 @@ impl ActiveRing {
                         slot.bg(colors.slot)
                     }
                 })
-                .child(svg().path(icon_path).size(px(glyph_size)).text_color(glyph))
+                .child(glyph_element(presentation, glyph_size, glyph))
                 .into_any_element(),
         )
     }
@@ -987,6 +981,25 @@ impl RingView {
     }
 }
 
+/// A slot's glyph: the picture file it names, such as a logo, or else its
+/// icon tinted to `color`.
+fn glyph_element(
+    presentation: &openlogi_ipc::ActionRingPresentation,
+    size: f32,
+    color: Hsla,
+) -> gpui::AnyElement {
+    match &presentation.image {
+        Some(path) => img(std::path::PathBuf::from(path))
+            .size(px(size))
+            .into_any_element(),
+        None => svg()
+            .path(presentation.icon.asset_path())
+            .size(px(size))
+            .text_color(color)
+            .into_any_element(),
+    }
+}
+
 /// A hovered slot's label, painted over the whole ring.
 ///
 /// GPUI paints a primitive above only those whose bounds it overlaps, and a
@@ -1116,6 +1129,52 @@ fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
     })
 }
 
+/// What a click at `offset` from the ring's centre asks the agent for, or
+/// `None` when it opened a submenu's fan: the ring then stays up for the
+/// pointer to choose an item.
+fn click_command(
+    view: &Entity<RingView>,
+    offset: Option<(f32, f32)>,
+    session_id: u64,
+    cx: &mut App,
+) -> Option<OverlayCommand> {
+    let aimed = offset.and_then(|(x, y)| {
+        if let RingState::Active(active) = &view.read(cx).state {
+            active.aim(x, y)
+        } else {
+            None
+        }
+    });
+    if let Some(aim @ Aim { item: None, .. }) = aimed {
+        let opened = view.update(cx, |view, cx| {
+            if let RingState::Active(active) = &mut view.state
+                && active.has_items(aim.slot)
+            {
+                active.hover(Some(aim));
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        });
+        if opened {
+            return None;
+        }
+    }
+    Some(match aimed {
+        Some(Aim {
+            slot,
+            item: Some(item),
+        }) => OverlayCommand::ActivateItem {
+            session_id,
+            slot,
+            item,
+        },
+        Some(Aim { slot, item: None }) => OverlayCommand::Activate { session_id, slot },
+        None => OverlayCommand::Cancel { session_id },
+    })
+}
+
 impl Render for RingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = match &self.state {
@@ -1192,36 +1251,8 @@ impl Render for RingView {
                     window,
                     event.position(),
                 );
-                let aimed = offset.and_then(|(x, y)| match &click_view.read(cx).state {
-                    RingState::Active(active) => active.aim(x, y),
-                    _ => None,
-                });
-                // A click on a slot that fans out a submenu opens the fan and
-                // keeps the ring up for the pointer to choose an item.
-                if let Some(aim @ Aim { item: None, .. }) = aimed {
-                    let opened = click_view.update(cx, |view, cx| match &mut view.state {
-                        RingState::Active(active) if active.has_items(aim.slot) => {
-                            active.hover(Some(aim));
-                            cx.notify();
-                            true
-                        }
-                        _ => false,
-                    });
-                    if opened {
-                        return;
-                    }
-                }
-                let command = match aimed {
-                    Some(Aim {
-                        slot,
-                        item: Some(item),
-                    }) => OverlayCommand::ActivateItem {
-                        session_id,
-                        slot,
-                        item,
-                    },
-                    Some(Aim { slot, item: None }) => OverlayCommand::Activate { session_id, slot },
-                    None => OverlayCommand::Cancel { session_id },
+                let Some(command) = click_command(&click_view, offset, session_id, cx) else {
+                    return;
                 };
                 let _ = root_commands.send(command);
                 session::dismiss_from_window(cx, window, &click_view, session_id);
@@ -1548,6 +1579,7 @@ mod tests {
                     literal: true,
                     icon: ActionRingIcon::Copy,
                     items: Vec::new(),
+                    image: None,
                 },
             )]
             .into(),
@@ -1963,6 +1995,7 @@ mod tests {
             literal: true,
             icon: ActionRingIcon::Copy,
             items: Vec::new(),
+            image: None,
         };
         let mut fan = presentation("IA");
         fan.items = (0..count)

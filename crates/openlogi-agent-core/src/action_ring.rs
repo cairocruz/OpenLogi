@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
 };
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
@@ -215,18 +215,18 @@ impl Default for ActionRingManager {
 }
 
 /// The overlay's view of one slot or submenu item.
-fn present(
-    action: &Action,
-    custom_icon: Option<ActionRingIcon>,
-    custom_label: Option<String>,
-) -> ActionRingPresentation {
+fn present(entry: ActionRingEntry) -> (Action, ActionRingPresentation) {
+    let image = entry.custom_image().map(str::to_owned);
+    let (action, custom_icon, custom_label) = entry.into_parts();
     let literal = custom_label.is_some();
-    ActionRingPresentation {
+    let presentation = ActionRingPresentation {
         label: custom_label.unwrap_or_else(|| action.label()),
         literal,
-        icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(action)),
+        icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
         items: Vec::new(),
-    }
+        image,
+    };
+    (action, presentation)
 }
 
 impl ActionRingManager {
@@ -238,15 +238,12 @@ impl ActionRingManager {
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
             let submenu = entry.submenu().to_vec();
-            let (action, custom_icon, custom_label) = entry.into_parts();
-            let mut presentation = present(&action, custom_icon, custom_label);
+            let (action, mut presentation) = present(entry);
             if !submenu.is_empty() {
                 let mut fanned = Vec::with_capacity(submenu.len());
                 for item in submenu {
-                    let (item_action, item_icon, item_label) = item.into_parts();
-                    presentation
-                        .items
-                        .push(present(&item_action, item_icon, item_label));
+                    let (item_action, item_presentation) = present(item);
+                    presentation.items.push(item_presentation);
                     fanned.push(item_action);
                 }
                 items.insert(slot, fanned);
@@ -546,6 +543,7 @@ mod tests {
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
                 items: Vec::new(),
+                image: None,
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
@@ -788,7 +786,7 @@ mod tests {
     }
 
     fn submenu_spec() -> ActionRingSessionSpec {
-        use openlogi_core::binding::{ActionRingEntry, RingAction};
+        use openlogi_core::binding::RingAction;
         let mut spec = spec();
         let item =
             |action| ActionRingEntry::new(RingAction::new(action).expect("valid ring action"));
