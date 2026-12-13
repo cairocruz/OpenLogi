@@ -10,6 +10,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{
     Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup},
@@ -139,6 +140,23 @@ impl Render for ActionRingPanel {
                             .text_caption()
                             .text_color(pal.text_muted)
                             .child(tr!("action_ring.action_ring_description")),
+                    )
+                    .child(
+                        h_flex().child(
+                            crate::ui::components::control_button("ring-manage-prompts")
+                                .ghost()
+                                .icon(
+                                    gpui_kit::component::Icon::empty()
+                                        .path("action-icons/message-square-text.svg"),
+                                )
+                                .label(tr!("prompts.manage"))
+                                .on_click(|_, _, cx| {
+                                    crate::windows::settings::open_at(
+                                        crate::windows::settings::SettingsPage::Prompts,
+                                        cx,
+                                    );
+                                }),
+                        ),
                     ),
             )
             .child(

@@ -63,6 +63,7 @@ mod language;
 // where it has content. `SettingsPage::index` tracks the shift.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod permissions;
+mod prompts;
 mod receivers;
 mod updates;
 
@@ -72,6 +73,8 @@ mod updates;
 pub enum SettingsPage {
     #[default]
     General,
+    /// The prompt library the Actions Ring inserts.
+    Prompts,
     Updates,
     /// Where Linux shows input-device access, which the agent needs to run.
     #[cfg(target_os = "linux")]
@@ -84,16 +87,17 @@ impl SettingsPage {
     fn index(self) -> usize {
         match self {
             Self::General => 0,
-            Self::Updates => 1,
+            Self::Prompts => 1,
+            Self::Updates => 2,
             #[cfg(target_os = "linux")]
-            Self::Permissions => 2,
+            Self::Permissions => 3,
             // One lower on Windows: the Permissions page isn't registered
             // there (see the `mod permissions` cfg).
             Self::About => {
                 if cfg!(any(target_os = "macos", target_os = "linux")) {
-                    6
+                    7
                 } else {
-                    5
+                    6
                 }
             }
         }
@@ -132,6 +136,8 @@ pub struct SettingsView {
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
+    /// The Prompts page's search text and open editor.
+    prompts: prompts::PromptEditor,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
     /// check result is already visible when the window opens.
     updater: Entity<Updater>,
@@ -209,6 +215,7 @@ impl SettingsView {
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
+        let prompts = prompts::PromptEditor::new(window, cx);
 
         // Poll the agent's live event monitor while this window is open. The task
         // is held in the view, so closing Settings drops it, polling stops, and
@@ -253,6 +260,7 @@ impl SettingsView {
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
             momentum_panel,
+            prompts,
             updater,
             updater_obs,
             copied: false,
@@ -452,6 +460,7 @@ impl Render for SettingsView {
             window,
             cx,
         );
+        self.prompts.localize(window, cx);
         // A failed write restores AppState's persisted configuration. Re-seat
         // these independently owned sliders so neither can keep presenting the
         // rejected value after that rollback.
@@ -491,6 +500,10 @@ impl Render for SettingsView {
                 },
                 self.momentum_panel.clone(),
                 self.registration_status,
+            ))
+            .page(prompts::prompts_page(
+                &view,
+                &prompts::PromptsSnapshot::read(&self.prompts, cx),
             ))
             .page(updates::updates_page(self.updater.clone()));
         // Registered only where grants exist to manage — see the `mod

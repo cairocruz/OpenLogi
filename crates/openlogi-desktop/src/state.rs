@@ -105,6 +105,7 @@ mod onboard;
 mod os_layout;
 mod pointer;
 mod pointer_speed;
+mod prompts;
 mod receivers;
 mod reconciliation;
 mod report_rate;

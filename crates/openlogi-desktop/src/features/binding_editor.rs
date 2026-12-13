@@ -120,6 +120,11 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::HoldModifier(_)
         | Action::TypeText(_) => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
+        Action::InsertPrompt(_) => "action-icons/message-square-text.svg",
+        Action::SearchSelection(_) => "action-icons/search.svg",
+        Action::QuickAsk => "action-icons/sparkles.svg",
+        Action::RepoAsk => "action-icons/git-branch.svg",
+        Action::OpenRingSubmenu => "action-icons/layout-grid.svg",
     }
 }
 

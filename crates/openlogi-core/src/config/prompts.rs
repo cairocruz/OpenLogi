@@ -127,6 +127,60 @@ impl PromptLibrary {
     pub fn starter() -> Self {
         Self(starter_prompts())
     }
+
+    /// This library plus every starter prompt whose id it lacks, appended in
+    /// the starter order. Prompts the user already has stay as they are.
+    #[must_use]
+    pub fn with_starter(&self) -> Self {
+        let mut prompts = self.0.clone();
+        for prompt in starter_prompts() {
+            if self.get(&prompt.id).is_none() {
+                prompts.push(prompt);
+            }
+        }
+        Self(prompts)
+    }
+
+    /// An id for a new prompt titled `title`: the title folded to lowercase
+    /// ASCII words joined by `-`, numbered when this library already uses it.
+    #[must_use]
+    pub fn fresh_id(&self, title: &str) -> String {
+        let mut slug = String::new();
+        for ch in title.chars().flat_map(char::to_lowercase) {
+            let ch = fold_accent(ch);
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch);
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        let base = match slug.trim_end_matches('-') {
+            "" => "prompt",
+            trimmed => trimmed,
+        }
+        .to_owned();
+        let mut id = base.clone();
+        let mut number = 2;
+        while self.get(&id).is_some() {
+            id = format!("{base}-{number}");
+            number += 1;
+        }
+        id
+    }
+}
+
+/// `ch` without its accent, for the Latin letters Portuguese and Spanish use.
+fn fold_accent(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        other => other,
+    }
 }
 
 impl TryFrom<Vec<Prompt>> for PromptLibrary {
@@ -272,6 +326,66 @@ fn starter_prompts() -> Vec<Prompt> {
         .collect()
 }
 
+impl crate::config::Config {
+    /// Refill every Actions Ring fan made only of prompts with the library's
+    /// favorites, so starring a prompt puts it on the ring.
+    ///
+    /// A fan is a slot with a submenu; it counts as a prompt fan when every
+    /// item inserts a prompt. Its icon and label stay. With no favorites the
+    /// fans keep their items, since a submenu cannot be empty.
+    pub fn sync_prompt_fans(&mut self) {
+        use crate::binding::{
+            Action, ActionRingEntry, ActionRingLayout, MAX_SUBMENU_ITEMS, RingAction,
+        };
+
+        let favorites: Vec<ActionRingEntry> = self
+            .prompts
+            .prompts()
+            .iter()
+            .filter(|prompt| prompt.favorite)
+            .take(MAX_SUBMENU_ITEMS)
+            .filter_map(|prompt| {
+                let action = RingAction::new(Action::InsertPrompt(prompt.id.clone())).ok()?;
+                let mut layout = ActionRingLayout {
+                    slots: std::collections::BTreeMap::new(),
+                };
+                let slot = crate::binding::ActionRingSlot::Top;
+                layout.set_action(slot, Some(action));
+                layout.set_label(slot, Some(prompt.title.clone()));
+                layout.slots.remove(&slot)
+            })
+            .collect();
+        if favorites.is_empty() {
+            return;
+        }
+        let refill = |layout: &mut ActionRingLayout| {
+            for entry in layout.slots.values_mut() {
+                let is_prompt_fan = entry.opens_submenu()
+                    && entry
+                        .submenu()
+                        .iter()
+                        .all(|item| matches!(item.action(), Action::InsertPrompt(_)));
+                if !is_prompt_fan {
+                    continue;
+                }
+                if let Ok(fan) = ActionRingEntry::with_submenu(
+                    favorites.clone(),
+                    entry.custom_icon(),
+                    entry.custom_label().map(str::to_owned),
+                ) {
+                    *entry = fan;
+                }
+            }
+        };
+        for device in self.devices.values_mut() {
+            refill(&mut device.action_ring.default);
+            for layout in device.action_ring.per_app.values_mut() {
+                refill(layout);
+            }
+        }
+    }
+}
+
 /// One repository the quick-ask window can answer questions about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,7 +442,9 @@ fn default_model() -> String {
 
 fn default_launcher() -> Vec<String> {
     if cfg!(target_os = "windows") {
-        ["wsl.exe", "-e", "bash", "-lic"].map(str::to_owned).to_vec()
+        ["wsl.exe", "-e", "bash", "-lic"]
+            .map(str::to_owned)
+            .to_vec()
     } else {
         ["bash", "-lic"].map(str::to_owned).to_vec()
     }
@@ -370,6 +486,67 @@ mod tests {
         let p = prompt("a", "", "A", "sel={selection} clip={clipboard}");
         assert!(p.uses_selection() && p.uses_clipboard());
         assert_eq!(p.render("S", "C"), "sel=S clip=C");
+    }
+
+    #[test]
+    fn fresh_ids_fold_titles_and_avoid_clashes() {
+        let library = PromptLibrary::starter();
+        assert_eq!(library.fresh_id("Revisão de código!"), "revisao-de-codigo");
+        assert_eq!(library.fresh_id("  ** "), "prompt");
+        assert_eq!(library.fresh_id("Refatorar"), "refatorar-2");
+    }
+
+    #[test]
+    fn restoring_the_starter_keeps_edited_prompts() {
+        let mut edited = PromptLibrary::starter().prompts()[0].clone();
+        edited.text = "meu texto".into();
+        let library = PromptLibrary::new(vec![edited.clone()]).expect("valid");
+        let restored = library.with_starter();
+        assert_eq!(
+            restored.prompts().len(),
+            PromptLibrary::starter().prompts().len()
+        );
+        assert_eq!(restored.get(&edited.id), Some(&edited));
+    }
+
+    #[test]
+    fn starring_prompts_refills_prompt_fans_only() {
+        let mut config: crate::config::Config = toml::from_str(
+            r#"
+            schema_version = 11
+            [[prompts]]
+            id = "a"
+            title = "A"
+            text = "a"
+            favorite = true
+            [[prompts]]
+            id = "b"
+            title = "B"
+            text = "b"
+            [devices."serial:x".action_ring.per_app."exe:cursor.exe".slots]
+            Top = { label = "Prompts", submenu = [ { action = { InsertPrompt = "b" } } ] }
+            Right = { label = "IA", submenu = [ { action = "QuickAsk" } ] }
+            "#,
+        )
+        .expect("config loads");
+        config.sync_prompt_fans();
+        let layout = &config.devices["serial:x"].action_ring.per_app["exe:cursor.exe"];
+        let prompts = &layout.slots[&crate::binding::ActionRingSlot::Top];
+        assert_eq!(prompts.custom_label(), Some("Prompts"));
+        assert_eq!(
+            prompts
+                .submenu()
+                .iter()
+                .map(|item| item.action().clone())
+                .collect::<Vec<_>>(),
+            vec![crate::binding::Action::InsertPrompt("a".into())]
+        );
+        assert_eq!(prompts.submenu()[0].custom_label(), Some("A"));
+        let other = &layout.slots[&crate::binding::ActionRingSlot::Right];
+        assert_eq!(
+            other.submenu()[0].action(),
+            &crate::binding::Action::QuickAsk
+        );
     }
 
     #[test]
