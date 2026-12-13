@@ -48,11 +48,21 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// `path` quoted for the shell, keeping a leading `~/` outside the quotes so
+/// the shell still expands it to the home directory.
+fn shell_directory(path: &str) -> String {
+    match path.strip_prefix("~/") {
+        Some(rest) => format!("~/{}", shell_quote(rest)),
+        None if path == "~" => "~".to_owned(),
+        None => shell_quote(path),
+    }
+}
+
 /// The shell command line that runs `request`, for the launcher to execute.
 pub fn shell_command(request: &Request<'_>) -> String {
     let directory = request
         .repository
-        .map_or_else(|| "~".to_owned(), shell_quote);
+        .map_or_else(|| "~".to_owned(), shell_directory);
     let system = if request.repository.is_some() {
         REPOSITORY_SYSTEM_PROMPT
     } else {
@@ -252,6 +262,13 @@ mod tests {
             })
             .starts_with("cd ~ && ")
         );
+    }
+
+    #[test]
+    fn home_relative_repositories_still_expand() {
+        assert_eq!(shell_directory("~/projetos/it's"), r"~/'projetos/it'\''s'");
+        assert_eq!(shell_directory("~"), "~");
+        assert_eq!(shell_directory("/srv/repo"), "'/srv/repo'");
     }
 
     #[test]
