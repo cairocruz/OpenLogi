@@ -416,10 +416,40 @@ fn reconcile_table(current: &mut Table, generated: &Table) {
     }
     for (key, generated_item) in generated {
         if let Some(current_item) = current.get_mut(key) {
+            let was_value = current_item.is_value();
             reconcile_item(current_item, generated_item);
+            if was_value && !current_item.is_value() {
+                hoist_key_comment(current, key);
+            }
         } else {
             current.insert(key, generated_item.clone());
         }
+    }
+}
+
+/// Move the comment written above `key` onto the table `key` now names.
+///
+/// A slot written inline (`Top = { … }`) keeps its leading comment in the
+/// key's decor. Once the save turns that value into a `[… .Top]` table, the
+/// key renders inside the header, so a comment left there would land between
+/// the `[` and the key and break the file.
+fn hoist_key_comment(table: &mut Table, key: &str) {
+    let Some(mut key_mut) = table.key_mut(key) else {
+        return;
+    };
+    let prefix = key_mut.leaf_decor().prefix().cloned();
+    key_mut.leaf_decor_mut().clear();
+    let Some(prefix) = prefix else {
+        return;
+    };
+    match table.get_mut(key) {
+        Some(Item::Table(inner)) => inner.decor_mut().set_prefix(prefix),
+        Some(Item::ArrayOfTables(array)) => {
+            if let Some(first) = array.get_mut(0) {
+                first.decor_mut().set_prefix(prefix);
+            }
+        }
+        _ => {}
     }
 }
 

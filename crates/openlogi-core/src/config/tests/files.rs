@@ -260,6 +260,41 @@ fn tracked_save_preserves_comments_and_rejects_concurrent_edits() {
 }
 
 #[test]
+fn tracked_save_keeps_a_comment_above_an_inline_value_that_becomes_a_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 11\n\n[devices.\"one\".action_ring.default.slots]\n\
+         # opens the quick-ask bar\n\
+         Top = { action = \"QuickAsk\", label = \"Ask\" }\n\
+         Bottom = { action = \"CaptureRegion\" }\n\
+         # the AI fan\n\
+         Right = { label = \"AI\", submenu = [ { action = \"QuickAsk\" }, { action = \"RepoAsk\" } ] }\n",
+    )
+    .expect("write");
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load tracked");
+    config.set_selected_device(Some("one".into()));
+    file.save(&config).expect("save tracked");
+    let saved = fs::read_to_string(&path).expect("read saved");
+    let reloaded: Config = toml::from_str(&saved)
+        .unwrap_or_else(|error| panic!("saved config must parse: {error}\n{saved}"));
+    assert_eq!(
+        reloaded.action_ring("one").default.slots.len(),
+        3,
+        "both slots survive:\n{saved}"
+    );
+    assert!(saved.contains("# opens the quick-ask bar"), "{saved}");
+    assert!(saved.contains("# the AI fan"), "{saved}");
+    assert_eq!(
+        reloaded.action_ring("one").default.slots[&crate::binding::ActionRingSlot::Right]
+            .submenu()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
