@@ -330,6 +330,26 @@ impl Agent for TestAgent {
         unreachable!("profile capture must not play haptics")
     }
 
+    async fn action_ring_hover_item(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _item: u8,
+    ) -> Result<(), ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_activate_item(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _item: u8,
+    ) -> Result<(), ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
     async fn action_ring_activate(
         self,
         _: TarpcContext,

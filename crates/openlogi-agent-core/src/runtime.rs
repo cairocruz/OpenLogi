@@ -90,6 +90,18 @@ pub enum ActionRequest {
         /// The zero-based channel.
         slot: u8,
     },
+    /// Paste the library prompt `id` into the focused application
+    /// ([`Action::InsertPrompt`]).
+    InsertPrompt {
+        /// The prompt's id in the library.
+        id: String,
+    },
+    /// Open the quick-ask window ([`Action::QuickAsk`]), in repository mode
+    /// for [`Action::RepoAsk`].
+    QuickAsk {
+        /// Answer about a configured repository's code.
+        repository: bool,
+    },
     /// A DPI or pointer-speed write an action made to the mouse at `route`
     /// settled. The mouse broadcasts nothing for a host write, so the agent
     /// announces it and clients read the mouse's settings again instead of
@@ -269,6 +281,9 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
             device_key,
             turn: PageTurn::Next,
         }),
+        Action::InsertPrompt(id) => Some(ActionRequest::InsertPrompt { id: id.clone() }),
+        Action::QuickAsk => Some(ActionRequest::QuickAsk { repository: false }),
+        Action::RepoAsk => Some(ActionRequest::QuickAsk { repository: true }),
         _ => action
             .easy_switch_host()
             .map(|slot| ActionRequest::SwitchHost { device_key, slot }),

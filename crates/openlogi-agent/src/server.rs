@@ -619,6 +619,32 @@ impl Agent for AgentServer {
             })
             .await
     }
+
+    async fn action_ring_hover_item(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+        item: u8,
+    ) -> Result<(), ActionRingCommandError> {
+        if let Some(hover) = self.action_ring.hover_item(session_id, slot, item)? {
+            self.ring_haptics
+                .play(hover.haptic_route, HapticWaveform::SubtleCollision, "hover");
+        }
+        Ok(())
+    }
+
+    async fn action_ring_activate_item(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+        item: u8,
+    ) -> Result<(), ActionRingCommandError> {
+        let activation = self.action_ring.activate_item(session_id, slot, item)?;
+        run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
+        Ok(())
+    }
 }
 
 /// Run the action a ring session closed on, whether a click on the overlay

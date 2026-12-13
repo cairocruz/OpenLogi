@@ -156,6 +156,8 @@ pub enum ActionRingIcon {
     Workflow,
     /// Brain circuit / AI glyph.
     Brain,
+    /// Prompt / message glyph.
+    Prompt,
 }
 
 impl ActionRingIcon {
@@ -240,11 +242,12 @@ impl ActionRingIcon {
             Self::Rocket => "action-icons/rocket.svg",
             Self::Workflow => "action-icons/workflow.svg",
             Self::Brain => "action-icons/brain-circuit.svg",
+            Self::Prompt => "action-icons/message-square-text.svg",
         }
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::Pointer,
         Self::Mouse,
         Self::Copy,
@@ -319,6 +322,7 @@ impl ActionRingIcon {
         Self::Rocket,
         Self::Workflow,
         Self::Brain,
+        Self::Prompt,
     ];
 
     /// Stable catalog key used as this icon's accessible label.
@@ -397,6 +401,7 @@ impl ActionRingIcon {
             Self::Rocket => "action_ring.icon_rocket",
             Self::Workflow => "action_ring.icon_workflow",
             Self::Brain => "action_ring.icon_brain",
+            Self::Prompt => "action_ring.icon_prompt",
         }
     }
 }
@@ -422,6 +427,8 @@ macro_rules! derive_action_icon {
                     | Action::HoldModifier(_) => Self::Keyboard,
                     Action::RunAppleScript(_) | Action::RunShellCommand(_) => Self::Terminal,
                     Action::OpenApplication(_) => Self::Applications,
+                    Action::InsertPrompt(_) => Self::Prompt,
+                    Action::SearchSelection(_) => Self::Search,
                 }
             }
         }

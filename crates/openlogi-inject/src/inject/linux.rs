@@ -505,6 +505,24 @@ pub(super) fn type_text(text: &str) {
     );
 }
 
+/// The clipboard's text through `wl-paste` on Wayland or `xclip` on X11.
+pub(super) fn clipboard_read() -> Option<String> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        super::text::command_read(&["wl-paste", "--no-newline"])
+    } else {
+        super::text::command_read(&["xclip", "-selection", "clipboard", "-o"])
+    }
+}
+
+/// Replace the clipboard's contents through `wl-copy` or `xclip`.
+pub(super) fn clipboard_write(text: &str) -> bool {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        super::text::command_write(&["wl-copy"], text)
+    } else {
+        super::text::command_write(&["xclip", "-selection", "clipboard"], text)
+    }
+}
+
 pub(super) fn run_apple_script(_src: &str) {
     tracing::warn!("RunAppleScript is only supported on macOS");
 }

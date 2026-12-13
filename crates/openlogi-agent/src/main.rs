@@ -17,6 +17,7 @@
 
 #[cfg(target_os = "macos")]
 mod activity_macos;
+mod assistant;
 mod autostart;
 mod binary_watch;
 #[cfg(target_os = "macos")]

@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 48);
 }
 
 #[test]
@@ -564,13 +564,14 @@ fn action_ring_types() {
                     label: "Cut".to_string(),
                     literal: false,
                     icon: ActionRingIcon::Keyboard,
+                    items: Vec::new(),
                 },
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
         },
         // The size is one trailing byte after the locale.
-        "2a01000343757400070102667202",
+        "2a0100034375740007000102667202",
     );
     // The literal flag is one byte between label and icon.
     assert_wire(
@@ -578,8 +579,24 @@ fn action_ring_types() {
             label: "Cut".to_string(),
             literal: true,
             icon: ActionRingIcon::Keyboard,
+            items: Vec::new(),
         },
-        "034375740107",
+        "03437574010700",
+    );
+    // Submenu items trail the icon as a length-prefixed list.
+    assert_wire(
+        &ActionRingPresentation {
+            label: "IA".to_string(),
+            literal: true,
+            icon: ActionRingIcon::Keyboard,
+            items: vec![ActionRingPresentation {
+                label: "Cut".to_string(),
+                literal: false,
+                icon: ActionRingIcon::Keyboard,
+                items: Vec::new(),
+            }],
+        },
+        "02494101070103437574000700",
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");

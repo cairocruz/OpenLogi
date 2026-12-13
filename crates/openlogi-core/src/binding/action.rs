@@ -264,6 +264,21 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Paste the prompt the library holds under this id into the focused
+    /// application. The agent resolves the id when the action runs, so an
+    /// edited prompt takes effect everywhere it is bound.
+    InsertPrompt(String),
+    /// Copy the selection and open this URL template with the URL-encoded
+    /// text in place of its `{}`, for a web search or an AI chat.
+    SearchSelection(String),
+    /// Open the quick-ask window to ask the assistant a question.
+    QuickAsk,
+    /// Open the quick-ask window in repository mode, answering about the
+    /// code of a configured repository.
+    RepoAsk,
+    /// Open the submenu of the Actions Ring slot it is placed on. Only an
+    /// Actions Ring slot that carries a submenu holds it.
+    OpenRingSubmenu,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -368,6 +383,9 @@ macro_rules! for_each_unit_action {
             EasySwitchChannel1 "Easy-Switch Channel 1" "actions.easy_switch_channel_1" System Channel1,
             EasySwitchChannel2 "Easy-Switch Channel 2" "actions.easy_switch_channel_2" System Channel2,
             EasySwitchChannel3 "Easy-Switch Channel 3" "actions.easy_switch_channel_3" System Channel3,
+            QuickAsk "Quick Ask" "actions.quick_ask" System Sparkles,
+            RepoAsk "Ask About a Repository" "actions.repo_ask" System GitBranch,
+            OpenRingSubmenu "Submenu" "action_ring.submenu" System Grid not_pickable,
             // Media
             PlayPause "Play / Pause" "actions.play_pause" Media Play,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
@@ -423,6 +441,8 @@ macro_rules! derive_action_core {
                         None => format!("Tap {}", combo.rendered_key()),
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
+                    Action::InsertPrompt(id) => format!("Insert prompt \"{id}\""),
+                    Action::SearchSelection(_) => "Search Selection".into(),
                 }
             }
 
@@ -444,7 +464,9 @@ macro_rules! derive_action_core {
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => None,
+                    | Action::HoldModifier(_)
+                    | Action::InsertPrompt(_)
+                    | Action::SearchSelection(_) => None,
                 }
             }
 
@@ -475,7 +497,9 @@ macro_rules! derive_action_core {
                     | Action::Workflow(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => Category::Editing,
+                    | Action::HoldModifier(_)
+                    | Action::InsertPrompt(_) => Category::Editing,
+                    Action::SearchSelection(_) => Category::System,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::OpenApplication(_) => Category::System,
                 }

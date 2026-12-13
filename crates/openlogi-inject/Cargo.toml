@@ -13,6 +13,7 @@ categories = ["hardware-support", "os"]
 [dependencies]
 shellexpand.workspace = true
 opener.workspace = true
+urlencoding.workspace = true
 openlogi-core = { path = "../openlogi-core", version = "0.9.0" }
 tracing = { workspace = true }
 
@@ -54,6 +55,10 @@ mach2 = "0.5"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    # The clipboard, which `TypeText` and prompt insertion paste through.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     # `CREATE_NO_WINDOW`, so the `cmd /C` behind `RunShellCommand` opens no
     # console window.
     "Win32_System_Threading",

@@ -214,6 +214,9 @@ pub enum Script<'a> {
     ShellCommand(&'a str),
     /// Run an ordered sequence of workflow steps.
     Workflow(&'a [WorkflowStep]),
+    /// Copy the selection and open a URL template with it
+    /// ([`Action::SearchSelection`]).
+    SearchSelection(&'a str),
 }
 
 impl Action {
@@ -288,7 +291,11 @@ impl Action {
             | Action::PreviousKeypadPage
             | Action::NextKeypadPage
             | Action::OpenApplication(_)
-            | Action::HoldModifier(_) => Effect::AgentSide,
+            | Action::HoldModifier(_)
+            | Action::InsertPrompt(_)
+            | Action::QuickAsk
+            | Action::RepoAsk
+            | Action::OpenRingSubmenu => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },
@@ -304,6 +311,7 @@ impl Action {
             Action::RunAppleScript(src) => Effect::Script(Script::AppleScript(src)),
             Action::RunShellCommand(cmd) => Effect::Script(Script::ShellCommand(cmd)),
             Action::Workflow(steps) => Effect::Script(Script::Workflow(steps)),
+            Action::SearchSelection(url) => Effect::Script(Script::SearchSelection(url)),
         }
     }
 }

@@ -369,6 +369,17 @@ impl Armed {
                             .await
                             .switch_host_for_action(device_key.as_deref(), slot);
                     }
+                    ActionRequest::InsertPrompt { id } => {
+                        let prompt = running.orchestrator.lock().await.prompt(&id);
+                        if let Some(prompt) = prompt {
+                            openlogi_agent_core::prompt::insert_prompt(prompt);
+                        } else {
+                            warn!(%id, "no prompt in the library has this id");
+                        }
+                    }
+                    ActionRequest::QuickAsk { repository } => {
+                        crate::assistant::open_quick_ask(repository);
+                    }
                     ActionRequest::SettingsWritten { route } => {
                         running
                             .orchestrator

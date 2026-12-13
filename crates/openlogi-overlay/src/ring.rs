@@ -1296,6 +1296,7 @@ mod tests {
                     label: "Copy".to_string(),
                     literal: true,
                     icon: ActionRingIcon::Copy,
+                    items: Vec::new(),
                 },
             )]
             .into(),

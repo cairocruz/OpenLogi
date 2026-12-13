@@ -33,6 +33,11 @@ mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod text;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub use text::{clipboard_text, copy_selection, paste_text};
+
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
@@ -356,6 +361,10 @@ fn dispatch_script(script: Script<'_>) {
         Script::Workflow(steps) => {
             let steps = steps.to_vec();
             std::thread::spawn(move || run_workflow(&steps));
+        }
+        Script::SearchSelection(template) => {
+            let template = template.to_string();
+            std::thread::spawn(move || text::search_selection(&template));
         }
     }
 }

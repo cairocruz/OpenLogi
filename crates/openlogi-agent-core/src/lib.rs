@@ -22,6 +22,7 @@ pub mod notices;
 pub mod observable;
 pub mod orchestrator;
 pub mod pointer_speed;
+pub mod prompt;
 pub mod receiver_access;
 pub mod runtime;
 #[cfg(test)]

@@ -667,6 +667,16 @@ pub(super) fn run_apple_script(src: &str) {
     super::run_to_end(command, "AppleScript");
 }
 
+/// The clipboard's text through `pbpaste`.
+pub(super) fn clipboard_read() -> Option<String> {
+    super::text::command_read(&["pbpaste"])
+}
+
+/// Replace the clipboard's contents through `pbcopy`.
+pub(super) fn clipboard_write(text: &str) -> bool {
+    super::text::command_write(&["pbcopy"], text)
+}
+
 pub(super) fn run_shell_command(cmd: &str) {
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", cmd]);

@@ -98,21 +98,60 @@ pub enum ActionRingRelease {
     },
 }
 
+/// What the pointer highlights: a slot, or an item of a slot's submenu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RingTarget {
+    slot: ActionRingSlot,
+    item: Option<u8>,
+}
+
 struct Session {
     invocation: ActionRingInvocation,
     device_key: String,
     haptic_route: Option<DeviceRoute>,
     actions: BTreeMap<ActionRingSlot, Action>,
-    hovered: Option<ActionRingSlot>,
+    /// Submenu actions, by the slot that fans them out. A slot listed here
+    /// opens its submenu instead of running an action of its own.
+    items: BTreeMap<ActionRingSlot, Vec<Action>>,
+    hovered: Option<RingTarget>,
     /// The trigger that opened this ring has not been released yet.
     trigger_held: bool,
     opened_at: Instant,
 }
 
 impl Session {
-    /// Close this session on `slot`, or `None` when the slot is empty.
-    fn activate(mut self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
-        let action = self.actions.remove(&slot)?;
+    /// Whether `target` names a slot or submenu item that runs an action.
+    fn runs(&self, target: RingTarget) -> bool {
+        match target.item {
+            None => {
+                self.actions.contains_key(&target.slot) && !self.items.contains_key(&target.slot)
+            }
+            Some(index) => self
+                .items
+                .get(&target.slot)
+                .is_some_and(|items| usize::from(index) < items.len()),
+        }
+    }
+
+    /// Whether `target` can be highlighted: anything that runs, and a slot
+    /// that opens a submenu.
+    fn hoverable(&self, target: RingTarget) -> bool {
+        self.runs(target) || (target.item.is_none() && self.items.contains_key(&target.slot))
+    }
+
+    /// Close this session on `target`, or `None` when it runs nothing.
+    fn activate(mut self, target: RingTarget) -> Option<ActionRingActivation> {
+        if !self.runs(target) {
+            return None;
+        }
+        let action = match target.item {
+            None => self.actions.remove(&target.slot)?,
+            Some(index) => {
+                let mut items = self.items.remove(&target.slot)?;
+                let index = usize::from(index);
+                (index < items.len()).then(|| items.swap_remove(index))?
+            }
+        };
         Some(ActionRingActivation {
             device_key: self.device_key,
             action,
@@ -175,23 +214,44 @@ impl Default for ActionRingManager {
     }
 }
 
+/// The overlay's view of one slot or submenu item.
+fn present(
+    action: &Action,
+    custom_icon: Option<ActionRingIcon>,
+    custom_label: Option<String>,
+) -> ActionRingPresentation {
+    let literal = custom_label.is_some();
+    ActionRingPresentation {
+        label: custom_label.unwrap_or_else(|| action.label()),
+        literal,
+        icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(action)),
+        items: Vec::new(),
+    }
+}
+
 impl ActionRingManager {
     /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
         let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
         let mut actions = BTreeMap::new();
+        let mut items = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
+            let submenu = entry.submenu().to_vec();
             let (action, custom_icon, custom_label) = entry.into_parts();
-            let literal = custom_label.is_some();
-            slots.insert(
-                slot,
-                ActionRingPresentation {
-                    label: custom_label.unwrap_or_else(|| action.label()),
-                    literal,
-                    icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
-                },
-            );
+            let mut presentation = present(&action, custom_icon, custom_label);
+            if !submenu.is_empty() {
+                let mut fanned = Vec::with_capacity(submenu.len());
+                for item in submenu {
+                    let (item_action, item_icon, item_label) = item.into_parts();
+                    presentation
+                        .items
+                        .push(present(&item_action, item_icon, item_label));
+                    fanned.push(item_action);
+                }
+                items.insert(slot, fanned);
+            }
+            slots.insert(slot, presentation);
             actions.insert(slot, action);
         }
         let invocation = ActionRingInvocation {
@@ -206,6 +266,7 @@ impl ActionRingManager {
             device_key: spec.device_key,
             haptic_route: spec.haptic_route,
             actions,
+            items,
             hovered: None,
             trigger_held: true,
             opened_at: Instant::now(),
@@ -288,16 +349,41 @@ impl ActionRingManager {
         session_id: u64,
         slot: ActionRingSlot,
     ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
+        self.hover_target(session_id, RingTarget { slot, item: None })
+    }
+
+    /// Record a changed highlighted submenu item, as [`Self::hover`] does a
+    /// slot.
+    pub fn hover_item(
+        &self,
+        session_id: u64,
+        slot: ActionRingSlot,
+        item: u8,
+    ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
+        self.hover_target(
+            session_id,
+            RingTarget {
+                slot,
+                item: Some(item),
+            },
+        )
+    }
+
+    fn hover_target(
+        &self,
+        session_id: u64,
+        target: RingTarget,
+    ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         let session = state.active_session(session_id)?;
-        if !session.actions.contains_key(&slot) {
+        if !session.hoverable(target) {
             return Err(ActionRingCommandError::SlotEmpty);
         }
-        if session.hovered == Some(slot) {
+        if session.hovered == Some(target) {
             return Ok(None);
         }
-        session.hovered = Some(slot);
+        session.hovered = Some(target);
         Ok(Some(ActionRingHover {
             haptic_route: session.haptic_route.clone(),
         }))
@@ -318,13 +404,34 @@ impl ActionRingManager {
         session_id: u64,
         slot: ActionRingSlot,
     ) -> Result<ActionRingActivation, ActionRingCommandError> {
+        self.activate_target(session_id, RingTarget { slot, item: None })
+    }
+
+    /// Consume a session and return the snapshotted action of item `item` in
+    /// the submenu of `slot`.
+    pub fn activate_item(
+        &self,
+        session_id: u64,
+        slot: ActionRingSlot,
+        item: u8,
+    ) -> Result<ActionRingActivation, ActionRingCommandError> {
+        self.activate_target(
+            session_id,
+            RingTarget {
+                slot,
+                item: Some(item),
+            },
+        )
+    }
+
+    fn activate_target(
+        &self,
+        session_id: u64,
+        target: RingTarget,
+    ) -> Result<ActionRingActivation, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        if !state
-            .active_session(session_id)?
-            .actions
-            .contains_key(&slot)
-        {
+        if !state.active_session(session_id)?.runs(target) {
             return Err(ActionRingCommandError::SlotEmpty);
         }
         let Some(session) = state.active.take() else {
@@ -332,7 +439,7 @@ impl ActionRingManager {
         };
         self.publish(&state);
         session
-            .activate(slot)
+            .activate(target)
             .ok_or(ActionRingCommandError::SlotEmpty)
     }
 
@@ -352,12 +459,20 @@ impl ActionRingManager {
         if session.opened_at.elapsed() < HOLD_TO_CHOOSE {
             return ActionRingRelease::Kept;
         }
+        // Let go over a slot that fans out a submenu: the hand has not chosen
+        // an item yet, so the ring stays open for the pointer, as after a click.
+        if session
+            .hovered
+            .is_some_and(|target| target.item.is_none() && session.items.contains_key(&target.slot))
+        {
+            return ActionRingRelease::Kept;
+        }
         let Some(session) = state.active.take() else {
             return ActionRingRelease::Kept;
         };
         self.publish(&state);
         let session_id = session.invocation.session_id;
-        match session.hovered.and_then(|slot| session.activate(slot)) {
+        match session.hovered.and_then(|target| session.activate(target)) {
             Some(activation) => ActionRingRelease::Activated {
                 session_id,
                 activation,
@@ -430,6 +545,7 @@ mod tests {
                 label: "Cut".to_string(),
                 literal: false,
                 icon: ActionRingIcon::Keyboard,
+                items: Vec::new(),
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
@@ -669,5 +785,86 @@ mod tests {
         ));
         assert!(ring.has_changed().unwrap(), "expiration must notify");
         assert_eq!(ring.borrow_and_update().invocation, None);
+    }
+
+    fn submenu_spec() -> ActionRingSessionSpec {
+        use openlogi_core::binding::{ActionRingEntry, RingAction};
+        let mut spec = spec();
+        let item =
+            |action| ActionRingEntry::new(RingAction::new(action).expect("valid ring action"));
+        let fan = ActionRingEntry::with_submenu(
+            vec![item(Action::QuickAsk), item(Action::RepoAsk)],
+            None,
+            Some("IA".to_string()),
+        )
+        .expect("valid submenu");
+        spec.layout.slots.insert(ActionRingSlot::Right, fan);
+        spec
+    }
+
+    #[test]
+    fn a_submenu_slot_presents_its_items_and_runs_nothing_itself() {
+        let manager = ActionRingManager::default();
+        let invocation = manager.begin(submenu_spec());
+        let right = &invocation.slots[&ActionRingSlot::Right];
+        assert_eq!(right.label, "IA");
+        assert_eq!(right.items.len(), 2);
+        assert!(right.items.iter().all(|item| item.items.is_empty()));
+
+        manager
+            .hover(invocation.session_id, ActionRingSlot::Right)
+            .expect("a submenu slot can be highlighted");
+        assert!(matches!(
+            manager.activate(invocation.session_id, ActionRingSlot::Right),
+            Err(ActionRingCommandError::SlotEmpty)
+        ));
+        assert!(matches!(
+            manager.hover_item(invocation.session_id, ActionRingSlot::Right, 2),
+            Err(ActionRingCommandError::SlotEmpty)
+        ));
+        assert!(matches!(
+            manager.hover_item(invocation.session_id, ActionRingSlot::Top, 0),
+            Err(ActionRingCommandError::SlotEmpty)
+        ));
+        let activation = manager
+            .activate_item(invocation.session_id, ActionRingSlot::Right, 1)
+            .expect("an item runs its action");
+        assert_eq!(activation.action, Action::RepoAsk);
+    }
+
+    #[test]
+    fn a_held_release_chooses_the_highlighted_item_but_keeps_the_ring_over_its_slot() {
+        let manager = ActionRingManager::default();
+        let invocation = manager.begin(submenu_spec());
+        manager
+            .hover(invocation.session_id, ActionRingSlot::Right)
+            .expect("hover the submenu slot");
+        backdate(&manager, HOLD_TO_CHOOSE);
+        assert!(matches!(manager.release(), ActionRingRelease::Kept));
+        assert!(
+            manager.is_showing(),
+            "letting go over the slot keeps the fan open"
+        );
+
+        let invocation = manager.begin(submenu_spec());
+        manager
+            .hover_item(invocation.session_id, ActionRingSlot::Right, 0)
+            .expect("hover an item");
+        backdate(&manager, HOLD_TO_CHOOSE);
+        match manager.release() {
+            ActionRingRelease::Activated { activation, .. } => {
+                assert_eq!(activation.action, Action::QuickAsk);
+            }
+            _ => panic!("a held release over an item must run it"),
+        }
+    }
+
+    fn backdate(manager: &ActionRingManager, by: Duration) {
+        let mut state = manager.state();
+        let session = state.active.as_mut().expect("a showing ring");
+        session.opened_at = session
+            .opened_at
+            .checked_sub(by)
+            .expect("the clock is past the hold window");
     }
 }

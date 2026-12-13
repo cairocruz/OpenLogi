@@ -1612,6 +1612,26 @@ impl Agent for MockAgent {
     ) -> Result<(), WriteError> {
         Ok(())
     }
+
+    async fn action_ring_hover_item(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _item: u8,
+    ) -> Result<(), ActionRingCommandError> {
+        Err(ActionRingCommandError::SessionNotFound)
+    }
+
+    async fn action_ring_activate_item(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _item: u8,
+    ) -> Result<(), ActionRingCommandError> {
+        Err(ActionRingCommandError::SessionNotFound)
+    }
 }
 
 #[cfg(test)]

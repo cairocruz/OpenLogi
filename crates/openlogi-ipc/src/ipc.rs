@@ -197,7 +197,10 @@ pub use succession::Identity;
 /// v47: `ActionRingIcon` gains seventeen developer glyphs after `Channel3`
 ///      (`GitBranch` … `Brain`). [`Agent::play_haptic`] and [`HapticCue`]
 ///      appended — a haptic pulse on demand, for scripts and editor hooks.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v48: [`ActionRingPresentation`] gains its submenu `items`;
+///      [`Agent::action_ring_hover_item`] and [`Agent::action_ring_activate_item`]
+///      appended.
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -824,6 +827,9 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
+    /// The submenu this slot fans out, in order; empty for a slot that runs
+    /// an action. Items never carry items of their own.
+    pub items: Vec<ActionRingPresentation>,
 }
 
 /// One request for the overlay helper to display an Actions Ring.
@@ -1282,4 +1288,16 @@ pub trait Agent {
     /// felt rather than seen. A device without HID++ `0x19b0`, or one whose
     /// haptics are unavailable, answers with the matching [`WriteError`].
     async fn play_haptic(route: DeviceRoute, cue: HapticCue) -> Result<(), WriteError>;
+    /// Report a changed highlighted submenu item for optional haptic feedback.
+    async fn action_ring_hover_item(
+        session_id: u64,
+        slot: ActionRingSlot,
+        item: u8,
+    ) -> Result<(), ActionRingCommandError>;
+    /// Execute item `item` of the submenu of `slot` and consume the session.
+    async fn action_ring_activate_item(
+        session_id: u64,
+        slot: ActionRingSlot,
+        item: u8,
+    ) -> Result<(), ActionRingCommandError>;
 }

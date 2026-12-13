@@ -150,6 +150,20 @@ pub enum RingActionError {
 pub struct RingAction(Action);
 
 impl RingAction {
+    /// The action of a slot that opens its submenu.
+    ///
+    /// # Panics
+    ///
+    /// Never: [`Action::OpenRingSubmenu`] always satisfies the invariant.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "OpenRingSubmenu is statically known to satisfy RingAction's invariant"
+    )]
+    pub fn open_submenu() -> Self {
+        Self::new(Action::OpenRingSubmenu).expect("OpenRingSubmenu is a valid ring action")
+    }
+
     /// Validate and wrap an ordinary action for placement in a ring.
     pub fn new(action: Action) -> Result<Self, RingActionError> {
         Self::try_new(action)
@@ -176,18 +190,79 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     }
 }
 
+/// Most items an Actions Ring submenu fans out.
+pub const MAX_SUBMENU_ITEMS: usize = 8;
+
+/// Why an Actions Ring slot cannot hold its submenu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum RingSubmenuError {
+    /// A submenu slot lists no items.
+    #[error("an Actions Ring submenu needs at least one item")]
+    Empty,
+    /// A submenu lists more items than the fan can show.
+    #[error("an Actions Ring submenu holds at most {MAX_SUBMENU_ITEMS} items")]
+    TooMany,
+    /// A submenu item has a submenu of its own.
+    #[error("an Actions Ring submenu item cannot open another submenu")]
+    Nested,
+    /// A slot whose action opens a submenu has none, or a slot with a
+    /// submenu has another action.
+    #[error("a slot opens a submenu exactly when it lists submenu items")]
+    Mismatched,
+}
+
 /// One populated Actions Ring slot.
 ///
 /// Keeping the action and optional presentation icon in one value makes an
-/// orphan icon impossible: clearing a slot removes the complete entry.
+/// orphan icon impossible: clearing a slot removes the complete entry. A slot
+/// whose action is [`Action::OpenRingSubmenu`] carries the submenu items it
+/// fans out, and no other slot carries any.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawActionRingEntry")]
 pub struct ActionRingEntry {
     action: RingAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<ActionRingIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    submenu: Vec<ActionRingEntry>,
+}
+
+/// The on-disk shape of an [`ActionRingEntry`], before its submenu
+/// invariant is checked. A slot that lists submenu items may leave out its
+/// action, which then opens the submenu.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawActionRingEntry {
+    #[serde(default)]
+    action: Option<RingAction>,
+    #[serde(default)]
+    icon: Option<ActionRingIcon>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    submenu: Vec<ActionRingEntry>,
+}
+
+impl TryFrom<RawActionRingEntry> for ActionRingEntry {
+    type Error = RingSubmenuError;
+
+    fn try_from(raw: RawActionRingEntry) -> Result<Self, Self::Error> {
+        let action = match raw.action {
+            Some(action) => action,
+            None if !raw.submenu.is_empty() => RingAction::open_submenu(),
+            None => return Err(RingSubmenuError::Mismatched),
+        };
+        let entry = Self {
+            action,
+            icon: raw.icon,
+            label: raw.label,
+            submenu: raw.submenu,
+        };
+        entry.check_submenu()?;
+        Ok(entry)
+    }
 }
 
 impl ActionRingEntry {
@@ -198,6 +273,60 @@ impl ActionRingEntry {
             action,
             icon: None,
             label: None,
+            submenu: Vec::new(),
+        }
+    }
+
+    /// Create a slot that fans out `items` as its submenu.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RingSubmenuError`] when `items` is empty, too long, or holds
+    /// an item with a submenu of its own.
+    pub fn with_submenu(
+        items: Vec<ActionRingEntry>,
+        icon: Option<ActionRingIcon>,
+        label: Option<String>,
+    ) -> Result<Self, RingSubmenuError> {
+        let entry = Self {
+            action: RingAction::open_submenu(),
+            icon,
+            label,
+            submenu: items,
+        };
+        entry.check_submenu()?;
+        Ok(entry)
+    }
+
+    /// The items this slot fans out, empty unless it opens a submenu.
+    #[must_use]
+    pub fn submenu(&self) -> &[ActionRingEntry] {
+        &self.submenu
+    }
+
+    /// Whether activating this slot opens its submenu instead of running
+    /// an action.
+    #[must_use]
+    pub fn opens_submenu(&self) -> bool {
+        !self.submenu.is_empty()
+    }
+
+    fn check_submenu(&self) -> Result<(), RingSubmenuError> {
+        let opens = matches!(self.action.action(), Action::OpenRingSubmenu);
+        match (opens, self.submenu.len()) {
+            (false, 0) => Ok(()),
+            (true, 0) => Err(RingSubmenuError::Empty),
+            (false, _) => Err(RingSubmenuError::Mismatched),
+            (true, len) if len > MAX_SUBMENU_ITEMS => Err(RingSubmenuError::TooMany),
+            (true, _) => {
+                if self.submenu.iter().any(|item| {
+                    item.opens_submenu() || matches!(item.action(), Action::OpenRingSubmenu)
+                }) {
+                    Err(RingSubmenuError::Nested)
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 
@@ -228,7 +357,12 @@ impl ActionRingEntry {
         (self.action.into_action(), self.icon, self.label)
     }
 
+    /// Replacing the action of a submenu slot drops its submenu: only
+    /// [`Action::OpenRingSubmenu`] carries one.
     fn replace_action(&mut self, action: RingAction) {
+        if !matches!(action.action(), Action::OpenRingSubmenu) {
+            self.submenu.clear();
+        }
         self.action = action;
     }
 
@@ -682,5 +816,84 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(config.profile_layout(Some("exe:sharex.exe")), copy);
         assert_eq!(config.profile_layout(Some("app:sharex")), paste);
         assert_eq!(config.profile_layout(None), config.default);
+    }
+
+    fn slot(toml: &str) -> Result<ActionRingEntry, toml::de::Error> {
+        toml::from_str(toml)
+    }
+
+    #[test]
+    fn a_slot_listing_items_opens_its_submenu_without_naming_the_action() {
+        let entry = slot(
+            r#"
+            label = "IA"
+            submenu = [
+                { action = "QuickAsk" },
+                { action = { SearchSelection = "https://www.perplexity.ai/search?q={}" }, label = "Perplexity" },
+            ]
+            "#,
+        )
+        .expect("a submenu slot loads");
+        assert!(entry.opens_submenu());
+        assert_eq!(entry.action(), &Action::OpenRingSubmenu);
+        assert_eq!(entry.submenu().len(), 2);
+
+        let text = toml::to_string(&entry).expect("serialize");
+        assert_eq!(slot(&text).expect("round trip"), entry);
+    }
+
+    #[test]
+    fn submenus_reject_nesting_overflow_and_mismatch() {
+        let nested = r#"
+            submenu = [ { submenu = [ { action = "Copy" } ] } ]
+        "#;
+        assert!(slot(nested).is_err(), "an item cannot open another submenu");
+
+        let items = (0..=MAX_SUBMENU_ITEMS)
+            .map(|_| r#"{ action = "Copy" }"#)
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            slot(&format!("submenu = [{items}]")).is_err(),
+            "too many items"
+        );
+
+        assert!(
+            slot(r#"action = "OpenRingSubmenu""#).is_err(),
+            "opening an empty submenu"
+        );
+        assert!(
+            slot(
+                r#"action = "Copy"
+                submenu = [ { action = "Paste" } ]"#
+            )
+            .is_err(),
+            "items on a slot that does not open them"
+        );
+        assert!(
+            slot("label = \"nothing\"").is_err(),
+            "a slot needs an action or items"
+        );
+    }
+
+    #[test]
+    fn replacing_a_submenu_slot_action_drops_its_items() {
+        let mut layout = ActionRingLayout::default();
+        let fan = ActionRingEntry::with_submenu(
+            vec![ActionRingEntry::new(
+                RingAction::new(Action::Copy).expect("valid"),
+            )],
+            None,
+            Some("IA".into()),
+        )
+        .expect("valid submenu");
+        layout.slots.insert(ActionRingSlot::Right, fan);
+        layout.set_action(
+            ActionRingSlot::Right,
+            Some(RingAction::new(Action::Paste).expect("valid")),
+        );
+        let entry = &layout.slots[&ActionRingSlot::Right];
+        assert!(!entry.opens_submenu());
+        assert_eq!(entry.action(), &Action::Paste);
     }
 }

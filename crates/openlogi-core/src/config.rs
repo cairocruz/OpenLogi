@@ -25,6 +25,7 @@ mod key_trigger;
 mod migrate;
 mod per_app;
 mod per_device;
+mod prompts;
 mod revision;
 mod settings;
 mod wheel_hold;
@@ -51,6 +52,10 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use prompts::{
+    CLIPBOARD_PLACEHOLDER, Prompt, PromptLibrary, PromptLibraryError, QuickAskConfig, QuickAskRepo,
+    SELECTION_PLACEHOLDER,
+};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
@@ -182,6 +187,14 @@ pub struct Config {
     /// rejects an `app:` profile key that names no alias here.
     #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
     pub apps: AppAliases,
+    /// The prompt library [`Action::InsertPrompt`] inserts from.
+    ///
+    /// [`Action::InsertPrompt`]: crate::binding::Action::InsertPrompt
+    #[serde(default, skip_serializing_if = "PromptLibrary::is_empty")]
+    pub prompts: PromptLibrary,
+    /// Settings for the quick-ask window.
+    #[serde(default, skip_serializing_if = "QuickAskConfig::is_default")]
+    pub quick_ask: QuickAskConfig,
 }
 
 impl Default for Config {
@@ -195,6 +208,8 @@ impl Default for Config {
             ephemeral: false,
             keyboard: KeyboardConfig::default(),
             apps: AppAliases::default(),
+            prompts: PromptLibrary::default(),
+            quick_ask: QuickAskConfig::default(),
         }
     }
 }

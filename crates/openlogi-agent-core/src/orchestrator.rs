@@ -2197,6 +2197,12 @@ impl Orchestrator {
         }
     }
 
+    /// The library prompt `id` names, as the loaded config holds it.
+    #[must_use]
+    pub fn prompt(&self, id: &str) -> Option<openlogi_core::config::Prompt> {
+        self.config.prompts.get(id).cloned()
+    }
+
     /// Snapshot the active device and effective ring layout for a new
     /// invocation. `None` means the ring is disabled, empty, or has no active
     /// persistent device. The returned layout is owned so later config and

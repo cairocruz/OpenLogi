@@ -25,6 +25,7 @@ use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
 
+mod clipboard;
 mod keyboard_layout;
 
 use keyboard_layout::ForegroundLayout;
@@ -311,11 +312,20 @@ fn dispatch_media(key: MediaKey) {
 }
 
 /// Not implemented yet: SendInput's KEYEVENTF_UNICODE path is unwired.
+/// Type `text` by pasting it through the clipboard, which the original
+/// clipboard contents are restored to afterwards.
 pub(super) fn type_text(text: &str) {
-    tracing::warn!(
-        chars = text.chars().count(),
-        "TypeText injection is not implemented on Windows yet"
-    );
+    super::text::paste_text(text, false);
+}
+
+/// The clipboard's text, or `None` when it holds no text.
+pub(super) fn clipboard_read() -> Option<String> {
+    clipboard::read()
+}
+
+/// Replace the clipboard's contents with `text`. Returns whether it did.
+pub(super) fn clipboard_write(text: &str) -> bool {
+    clipboard::write(text)
 }
 
 pub(super) fn run_apple_script(_src: &str) {

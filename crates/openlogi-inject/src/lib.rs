@@ -10,6 +10,9 @@ pub use inject::{
     post_smooth_scroll, press_hold, press_hold_modifier, press_mouse_hold, set_desktop_switch,
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub use inject::{clipboard_text, copy_selection, paste_text};
+
 #[cfg(target_os = "linux")]
 pub use inject::action_device_path;
 #[doc(hidden)]
