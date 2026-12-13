@@ -33,6 +33,9 @@ pub(crate) struct Geometry {
     pub(crate) window: f32,
     /// From the centre to each slot's centre.
     radius: f32,
+    /// From the centre to each submenu item's centre: the fan a slot with a
+    /// submenu opens just outside the ring.
+    fan_radius: f32,
     slot: f32,
     /// A hovered slot grows by about 15% around the same centre.
     selected_slot: f32,
@@ -51,8 +54,9 @@ impl Geometry {
     pub(crate) const fn of(size: ActionRingSize) -> Self {
         match size {
             ActionRingSize::Small => Self {
-                window: 330.0,
+                window: 400.0,
                 radius: 62.0,
+                fan_radius: 114.0,
                 slot: 36.0,
                 selected_slot: 42.0,
                 halo: 11.0,
@@ -62,8 +66,9 @@ impl Geometry {
                 cancel_glyph: 12.0,
             },
             ActionRingSize::Medium => Self {
-                window: 360.0,
+                window: 450.0,
                 radius: 76.0,
+                fan_radius: 136.0,
                 slot: 44.0,
                 selected_slot: 50.0,
                 halo: 14.0,
@@ -73,8 +78,9 @@ impl Geometry {
                 cancel_glyph: 14.0,
             },
             ActionRingSize::Large => Self {
-                window: 400.0,
+                window: 530.0,
                 radius: 96.0,
+                fan_radius: 168.0,
                 slot: 54.0,
                 selected_slot: 62.0,
                 halo: 17.0,
@@ -94,6 +100,12 @@ impl Geometry {
         self.cancel / 2.0
     }
 
+    /// How far out the pointer must be to aim at an open fan's items rather
+    /// than at the ring: just past a hovered slot's outer edge.
+    fn fan_threshold(self) -> f32 {
+        self.radius + self.selected_slot / 2.0 + 4.0
+    }
+
     /// The ring's footprint, out to a hovered slot's edge plus a margin.
     ///
     /// A click between the slots belongs to the ring, but macOS hands a click
@@ -107,6 +119,8 @@ impl Geometry {
 
 /// Space between a hovered slot and its label.
 const LABEL_GAP: f32 = 6.0;
+/// The angle between neighbouring items of an open fan, in degrees.
+const FAN_STEP_DEGREES: f32 = 26.0;
 /// Space a label keeps from the window edge, where its shadow would be cut off.
 const LABEL_EDGE: f32 = 4.0;
 const LABEL_MAX_WIDTH: f32 = 160.0;
@@ -215,6 +229,86 @@ fn aimed_slot(
         .then_some(aimed)
 }
 
+/// What the pointer aims at: a slot, or one item of a slot's fanned submenu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Aim {
+    pub(crate) slot: ActionRingSlot,
+    pub(crate) item: Option<u8>,
+}
+
+impl Aim {
+    const fn slot(slot: ActionRingSlot) -> Self {
+        Self { slot, item: None }
+    }
+}
+
+/// The direction, in radians, of item `index` of `count` fanned out around
+/// `slot`'s own direction. Angles follow the screen: x right, y down.
+fn fan_angle(slot: ActionRingSlot, index: usize, count: usize) -> f32 {
+    let (x, y) = slot.unit_offset();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a fan holds at most MAX_SUBMENU_ITEMS items"
+    )]
+    let from_middle = index as f32 - (count as f32 - 1.0) / 2.0;
+    y.atan2(x) + from_middle * FAN_STEP_DEGREES.to_radians()
+}
+
+/// Item `index` of `count`'s centre, off the ring's centre.
+fn fan_offset(slot: ActionRingSlot, index: usize, count: usize, geometry: Geometry) -> (f32, f32) {
+    let (sin, cos) = fan_angle(slot, index, count).sin_cos();
+    (cos * geometry.fan_radius, sin * geometry.fan_radius)
+}
+
+/// The fan item a pointer `(x, y)` off the centre aims at, among `count`
+/// fanned around `slot`: the item whose direction is nearest, once the
+/// pointer is past [`Geometry::fan_threshold`] and within half a step of it.
+fn aimed_item(
+    slot: ActionRingSlot,
+    count: usize,
+    geometry: Geometry,
+    x: f32,
+    y: f32,
+) -> Option<u8> {
+    if count == 0 || x.hypot(y) < geometry.fan_threshold() {
+        return None;
+    }
+    let pointer = y.atan2(x);
+    let half_step = FAN_STEP_DEGREES.to_radians() * 0.6;
+    (0..count)
+        .map(|index| {
+            let gap = (fan_angle(slot, index, count) - pointer)
+                .sin()
+                .atan2((fan_angle(slot, index, count) - pointer).cos());
+            (index, gap.abs())
+        })
+        .filter(|&(_, gap)| gap <= half_step)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .and_then(|(index, _)| u8::try_from(index).ok())
+}
+
+/// What a pointer `(x, y)` off the centre aims at: an item of the `open`
+/// fan when it is out past the ring in that fan's direction, else a slot as
+/// [`aimed_slot`] picks it.
+fn aimed_target(
+    slots: &std::collections::BTreeMap<ActionRingSlot, openlogi_ipc::ActionRingPresentation>,
+    open: Option<ActionRingSlot>,
+    geometry: Geometry,
+    x: f32,
+    y: f32,
+) -> Option<Aim> {
+    if let Some(parent) = open
+        && let Some(presentation) = slots.get(&parent)
+        && let Some(item) = aimed_item(parent, presentation.items.len(), geometry, x, y)
+    {
+        return Some(Aim {
+            slot: parent,
+            item: Some(item),
+        });
+    }
+    aimed_slot(slots.keys().copied(), geometry, x, y).map(Aim::slot)
+}
+
 /// Corners of the beam from the centre to a highlighted `slot`, in panel
 /// coordinates: the centre, the two points where its sides touch the grown
 /// slot, and the slot's own centre, which the slot covers.
@@ -313,19 +407,24 @@ struct LabelPlace {
 
 impl LabelPlace {
     fn of(slot: ActionRingSlot, geometry: Geometry) -> Self {
+        Self::at(slot.unit_offset(), geometry.radius, geometry)
+    }
+
+    /// The label of a hovered item at `distance` from the centre in the
+    /// unit direction `(x, y)`.
+    fn at((x, y): (f32, f32), distance: f32, geometry: Geometry) -> Self {
         let centre = geometry.window / 2.0;
-        let (x, y) = slot.unit_offset();
         let horizontal = Grow::away_from_centre(x);
         let ((anchor_x, anchor_y), vertical) = if Grow::away_from_centre(y) == Grow::Centred {
             (
                 (
-                    centre + x * (geometry.radius + LABEL_GAP),
-                    centre - geometry.selected_slot / 2.0 - LABEL_GAP,
+                    centre + x * (distance + LABEL_GAP),
+                    centre + y * distance - geometry.selected_slot / 2.0 - LABEL_GAP,
                 ),
                 Grow::Before,
             )
         } else {
-            let reach = geometry.radius + geometry.selected_slot / 2.0 + LABEL_GAP;
+            let reach = distance + geometry.selected_slot / 2.0 + LABEL_GAP;
             (
                 (centre + x * reach, centre + y * reach),
                 Grow::away_from_centre(y),
@@ -411,7 +510,10 @@ impl RingPointer {
 struct ActiveRing {
     invocation: ActionRingInvocation,
     commands: mpsc::UnboundedSender<OverlayCommand>,
-    hovered: Option<ActionRingSlot>,
+    hovered: Option<Aim>,
+    /// The slot whose submenu is fanned out, if any. It stays open while the
+    /// pointer aims at it or its items, and closes when another slot is aimed.
+    open_fan: Option<ActionRingSlot>,
     /// Publishes click-away identity for exactly this active session's lifetime.
     _showing: ShowingRing,
 }
@@ -421,22 +523,123 @@ impl ActiveRing {
         Geometry::of(self.invocation.size)
     }
 
-    fn hover(&mut self, slot: Option<ActionRingSlot>) -> bool {
-        if self.hovered == slot {
-            return false;
+    fn has_items(&self, slot: ActionRingSlot) -> bool {
+        self.invocation
+            .slots
+            .get(&slot)
+            .is_some_and(|presentation| !presentation.items.is_empty())
+    }
+
+    /// What the pointer at `(x, y)` off the centre aims at.
+    fn aim(&self, x: f32, y: f32) -> Option<Aim> {
+        aimed_target(&self.invocation.slots, self.open_fan, self.geometry(), x, y)
+    }
+
+    /// Open the fan of the slot `aim` names when it has one; a slot without
+    /// one closes any open fan. Answers whether the open fan changed.
+    fn follow_fan(&mut self, aim: Option<Aim>) -> bool {
+        let open = match aim {
+            Some(Aim { slot, item: None }) if self.has_items(slot) => Some(slot),
+            Some(Aim { item: None, .. }) => None,
+            Some(Aim { item: Some(_), .. }) | None => self.open_fan,
+        };
+        let changed = open != self.open_fan;
+        self.open_fan = open;
+        changed
+    }
+
+    fn hover(&mut self, aim: Option<Aim>) -> bool {
+        let fan_changed = self.follow_fan(aim);
+        if self.hovered == aim {
+            return fan_changed;
         }
-        self.hovered = slot;
-        let _ = self.commands.send(OverlayCommand::Hover {
-            session_id: self.invocation.session_id,
-            slot,
+        self.hovered = aim;
+        let session_id = self.invocation.session_id;
+        let _ = self.commands.send(match aim {
+            Some(Aim {
+                slot,
+                item: Some(item),
+            }) => OverlayCommand::HoverItem {
+                session_id,
+                slot,
+                item,
+            },
+            _ => OverlayCommand::Hover {
+                session_id,
+                slot: aim.map(|aim| aim.slot),
+            },
         });
         true
+    }
+
+    /// One fanned submenu item, drawn like a slot.
+    fn item_element(
+        &self,
+        slot: ActionRingSlot,
+        index: usize,
+        colors: RingColors,
+    ) -> Option<gpui::AnyElement> {
+        let presentation = self.invocation.slots.get(&slot)?;
+        let item = presentation.items.get(index)?;
+        let geometry = self.geometry();
+        let selected = self.hovered
+            == Some(Aim {
+                slot,
+                item: u8::try_from(index).ok(),
+            });
+        let (size, glyph_size, glyph) = if selected {
+            (
+                geometry.selected_slot,
+                geometry.selected_glyph,
+                SELECTED_GLYPH,
+            )
+        } else {
+            (geometry.slot, geometry.glyph, colors.glyph)
+        };
+        let (x, y) = fan_offset(slot, index, presentation.items.len(), geometry);
+        let centre = geometry.window / 2.0;
+        Some(
+            div()
+                .absolute()
+                .left(px(centre + x - size / 2.0))
+                .top(px(centre + y - size / 2.0))
+                .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .map(|disc| {
+                    if selected {
+                        let fill = color::accent_at_lightness(SELECTED_FILL_L);
+                        disc.border_2()
+                            .border_color(color::accent_at_lightness(SELECTED_BORDER_L))
+                            .bg(fill)
+                            .shadow(vec![BoxShadow {
+                                color: fill.alpha(SELECTED_GLOW_ALPHA),
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(geometry.halo),
+                                spread_radius: px(geometry.halo / 4.0),
+                                inset: false,
+                            }])
+                    } else {
+                        disc.bg(colors.slot)
+                    }
+                })
+                .child(
+                    svg()
+                        .path(item.icon.asset_path())
+                        .size(px(glyph_size))
+                        .text_color(glyph),
+                )
+                .into_any_element(),
+        )
     }
 
     fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
         let presentation = self.invocation.slots.get(&slot)?;
         let icon_path = presentation.icon.asset_path();
-        let selected = self.hovered == Some(slot);
+        // A slot stays lit while one of its fanned items is aimed at.
+        let selected = self.hovered.is_some_and(|aim| aim.slot == slot);
         let geometry = self.geometry();
         let (size, glyph_size, glyph) = if selected {
             (
@@ -488,8 +691,12 @@ impl ActiveRing {
         let geometry = self.geometry();
         let window = geometry.window;
         let footprint = geometry.footprint();
-        let hovered_label = self.hovered.and_then(|slot| {
-            let presentation = self.invocation.slots.get(&slot)?;
+        let hovered_label = self.hovered.and_then(|aim| {
+            let slot_presentation = self.invocation.slots.get(&aim.slot)?;
+            let presentation = match aim.item {
+                Some(item) => slot_presentation.items.get(usize::from(item))?,
+                None => slot_presentation,
+            };
             // User-authored labels render verbatim: passing them through the
             // localization table would translate any label that happens to
             // collide with a known key ("Copy" → "Copier" under fr).
@@ -500,12 +707,31 @@ impl ActiveRing {
             } else {
                 presentation.label.clone()
             };
-            Some((slot, SharedString::from(label)))
+            let place = match aim.item {
+                Some(item) => {
+                    let count = slot_presentation.items.len();
+                    let (sin, cos) = fan_angle(aim.slot, usize::from(item), count).sin_cos();
+                    LabelPlace::at((cos, sin), geometry.fan_radius, geometry)
+                }
+                None => LabelPlace::of(aim.slot, geometry),
+            };
+            Some((place, SharedString::from(label)))
         });
         let slots = ActionRingSlot::ALL
             .into_iter()
             .filter_map(|slot| self.slot_element(slot, colors))
             .collect::<Vec<_>>();
+        let fan = self
+            .open_fan
+            .and_then(|slot| {
+                let count = self.invocation.slots.get(&slot)?.items.len();
+                Some(
+                    (0..count)
+                        .filter_map(|index| self.item_element(slot, index, colors))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
 
         div()
             .relative()
@@ -519,10 +745,11 @@ impl ActiveRing {
                     .rounded_full()
                     .bg(FOOTPRINT_FILL),
             )
-            .when_some(self.hovered, |ring, slot| {
-                ring.child(beam_element(slot, geometry))
+            .when_some(self.hovered, |ring, aim| {
+                ring.child(beam_element(aim.slot, geometry))
             })
             .children(slots)
+            .children(fan)
             .child(
                 div()
                     .id("ring-cancel")
@@ -548,12 +775,8 @@ impl ActiveRing {
                             .text_color(colors.cancel_glyph),
                     ),
             )
-            .when_some(hovered_label, |ring, (slot, label)| {
-                ring.child(label_element(
-                    LabelPlace::of(slot, geometry),
-                    label,
-                    geometry,
-                ))
+            .when_some(hovered_label, |ring, (place, label)| {
+                ring.child(label_element(place, label, geometry))
             })
     }
 }
@@ -620,6 +843,7 @@ impl RingView {
                 invocation,
                 commands,
                 hovered: None,
+                open_fan: None,
                 _showing: showing,
             }),
             placement,
@@ -692,6 +916,7 @@ impl RingView {
             invocation,
             commands,
             hovered: None,
+            open_fan: None,
             _showing: showing,
         });
         window.set_window_title(&window_title());
@@ -742,9 +967,9 @@ impl RingView {
     /// Highlight `slot`, or none, and tell the agent when that changes: a
     /// held trigger's release chooses what the agent last heard. Answers
     /// whether it changed.
-    fn hover(&mut self, slot: Option<ActionRingSlot>) -> bool {
+    fn hover(&mut self, aim: Option<Aim>) -> bool {
         match &mut self.state {
-            RingState::Active(active) => active.hover(slot),
+            RingState::Active(active) => active.hover(aim),
             RingState::Parked => false,
             #[cfg(target_os = "macos")]
             RingState::Warming => false,
@@ -752,9 +977,9 @@ impl RingView {
     }
 
     #[cfg(test)]
-    pub(crate) const fn hovered(&self) -> Option<ActionRingSlot> {
+    pub(crate) fn hovered(&self) -> Option<ActionRingSlot> {
         match &self.state {
-            RingState::Active(active) => active.hovered,
+            RingState::Active(active) => active.hovered.map(|aim| aim.slot),
             RingState::Parked => None,
             #[cfg(target_os = "macos")]
             RingState::Warming => None,
@@ -922,7 +1147,6 @@ impl Render for RingView {
                     .child(active.panel(colors))
             });
         let click_pointer = self.pointer.clone();
-        let filled: Vec<_> = active.invocation.slots.keys().copied().collect();
         let cancel_commands = active.commands.clone();
         let click_view = cx.entity();
         let cancel_view = click_view.clone();
@@ -953,8 +1177,7 @@ impl Render for RingView {
                 ) else {
                     return;
                 };
-                let aimed = aimed_slot(active.invocation.slots.keys().copied(), geometry, x, y);
-                if active.hover(aimed) {
+                if active.hover(active.aim(x, y)) {
                     cx.notify();
                 }
             }))
@@ -962,16 +1185,42 @@ impl Render for RingView {
             // The view is not borrowed here, so the dismissal can reach every
             // ring window; the click is aimed from where it landed.
             .on_click(move |event: &ClickEvent, window, cx| {
-                let aimed = offset_from_centre(
+                let offset = offset_from_centre(
                     placement,
                     geometry,
                     click_pointer.read(cx),
                     window,
                     event.position(),
-                )
-                .and_then(|(x, y)| aimed_slot(filled.iter().copied(), geometry, x, y));
+                );
+                let aimed = offset.and_then(|(x, y)| match &click_view.read(cx).state {
+                    RingState::Active(active) => active.aim(x, y),
+                    _ => None,
+                });
+                // A click on a slot that fans out a submenu opens the fan and
+                // keeps the ring up for the pointer to choose an item.
+                if let Some(aim @ Aim { item: None, .. }) = aimed {
+                    let opened = click_view.update(cx, |view, cx| match &mut view.state {
+                        RingState::Active(active) if active.has_items(aim.slot) => {
+                            active.hover(Some(aim));
+                            cx.notify();
+                            true
+                        }
+                        _ => false,
+                    });
+                    if opened {
+                        return;
+                    }
+                }
                 let command = match aimed {
-                    Some(slot) => OverlayCommand::Activate { session_id, slot },
+                    Some(Aim {
+                        slot,
+                        item: Some(item),
+                    }) => OverlayCommand::ActivateItem {
+                        session_id,
+                        slot,
+                        item,
+                    },
+                    Some(Aim { slot, item: None }) => OverlayCommand::Activate { session_id, slot },
                     None => OverlayCommand::Cancel { session_id },
                 };
                 let _ = root_commands.send(command);
@@ -1207,14 +1456,15 @@ mod tests {
                 Size::new(px(1920.0), px(1080.0)),
             )
         };
+        // A medium ring's panel is 450 pt across, with room for a fan.
         assert_eq!(
             at_pointer(ActionRingSize::Medium),
-            Some(point(px(720.0), px(320.0)))
+            Some(point(px(675.0), px(275.0)))
         );
-        // A large ring's panel is 400 pt across.
+        // A large ring's panel is 530 pt across.
         assert_eq!(
             at_pointer(ActionRingSize::Large),
-            Some(point(px(700.0), px(300.0)))
+            Some(point(px(635.0), px(235.0)))
         );
     }
 
@@ -1227,7 +1477,7 @@ mod tests {
                 Some(point(px(4.0), px(1076.0))),
                 Size::new(px(1920.0), px(1080.0))
             ),
-            Some(point(px(0.0), px(720.0)))
+            Some(point(px(0.0), px(630.0)))
         );
     }
 
@@ -1702,5 +1952,79 @@ mod tests {
         let _ = sent.try_recv().unwrap_err();
 
         rust_i18n::set_locale("en");
+    }
+
+    fn fan_slots(
+        count: usize,
+    ) -> std::collections::BTreeMap<ActionRingSlot, ActionRingPresentation> {
+        let presentation = |label: &str| ActionRingPresentation {
+            label: label.to_string(),
+            literal: true,
+            icon: ActionRingIcon::Copy,
+            items: Vec::new(),
+        };
+        let mut fan = presentation("IA");
+        fan.items = (0..count)
+            .map(|i| presentation(&format!("item {i}")))
+            .collect();
+        [
+            (ActionRingSlot::Right, fan),
+            (ActionRingSlot::Top, presentation("Top")),
+        ]
+        .into()
+    }
+
+    #[test]
+    fn the_fan_spreads_its_items_around_their_slot_outside_the_ring() {
+        let geometry = MEDIUM;
+        let count = 5;
+        let middle = fan_offset(ActionRingSlot::Right, 2, count, geometry);
+        assert!((middle.0 - geometry.fan_radius).abs() < 0.01 && middle.1.abs() < 0.01);
+        let reach = geometry.fan_radius + geometry.selected_slot / 2.0;
+        assert!(
+            reach < geometry.window / 2.0 - LABEL_EDGE,
+            "a hovered item fits inside the window"
+        );
+        // Neighbouring items do not overlap even when hovered.
+        let (ax, ay) = fan_offset(ActionRingSlot::Right, 0, count, geometry);
+        let (bx, by) = fan_offset(ActionRingSlot::Right, 1, count, geometry);
+        assert!((ax - bx).hypot(ay - by) > geometry.selected_slot);
+    }
+
+    #[test]
+    fn the_pointer_aims_at_fan_items_only_past_the_ring_and_only_when_open() {
+        let geometry = MEDIUM;
+        let slots = fan_slots(3);
+        let (mx, my) = fan_offset(ActionRingSlot::Right, 1, 3, geometry);
+        assert_eq!(
+            aimed_target(&slots, None, geometry, mx, my),
+            Some(Aim::slot(ActionRingSlot::Right)),
+            "a closed fan's items cannot be aimed at"
+        );
+        let (x, y) = fan_offset(ActionRingSlot::Right, 0, 3, geometry);
+        assert_eq!(
+            aimed_target(&slots, Some(ActionRingSlot::Right), geometry, x, y),
+            Some(Aim {
+                slot: ActionRingSlot::Right,
+                item: Some(0)
+            })
+        );
+        // Inside the ring the same direction aims at the slot again.
+        let inside = geometry.radius;
+        assert_eq!(
+            aimed_target(&slots, Some(ActionRingSlot::Right), geometry, inside, 0.0),
+            Some(Aim::slot(ActionRingSlot::Right))
+        );
+        // Far off the fan's directions the ring's own slots answer.
+        assert_eq!(
+            aimed_target(
+                &slots,
+                Some(ActionRingSlot::Right),
+                geometry,
+                0.0,
+                -geometry.fan_radius
+            ),
+            Some(Aim::slot(ActionRingSlot::Top))
+        );
     }
 }
