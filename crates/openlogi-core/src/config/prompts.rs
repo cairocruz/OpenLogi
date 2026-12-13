@@ -328,9 +328,9 @@ fn default_model() -> String {
 
 fn default_launcher() -> Vec<String> {
     if cfg!(target_os = "windows") {
-        ["wsl.exe", "-e", "bash", "-lc"].map(str::to_owned).to_vec()
+        ["wsl.exe", "-e", "bash", "-lic"].map(str::to_owned).to_vec()
     } else {
-        ["bash", "-lc"].map(str::to_owned).to_vec()
+        ["bash", "-lic"].map(str::to_owned).to_vec()
     }
 }
 

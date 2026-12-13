@@ -1,0 +1,25 @@
+[package]
+name = "openlogi-quickask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "OpenLogi quick-ask window — a Spotlight-style prompt that answers with Claude Code."
+publish = false
+
+[[bin]]
+name = "openlogi-quickask"
+path = "src/main.rs"
+
+[dependencies]
+openlogi-core = { path = "../openlogi-core" }
+anyhow = { workspace = true }
+gpui = { workspace = true }
+gpui-kit = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

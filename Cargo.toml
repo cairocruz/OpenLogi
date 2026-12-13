@@ -21,6 +21,7 @@ members = [
     "crates/openlogi-desktop",
     "crates/openlogi-ui",
     "crates/openlogi-overlay",
+    "crates/openlogi-quickask",
     "crates/openlogi-hook",
     "xtask",
 ]

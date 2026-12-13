@@ -1,0 +1,53 @@
+//! The quick-ask window: a Spotlight-style prompt the Actions Ring opens
+//! ([`Action::QuickAsk`] and [`Action::RepoAsk`]). It answers with Claude
+//! Code in print mode, streaming the reply under the prompt.
+//!
+//! The process lives for one window: Escape, closing it, or clicking away
+//! after it was focused ends it.
+//!
+//! [`Action::QuickAsk`]: openlogi_core::binding::Action::QuickAsk
+//! [`Action::RepoAsk`]: openlogi_core::binding::Action::RepoAsk
+
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
+mod claude;
+mod view;
+
+use openlogi_core::config::{ConfigFile, QuickAskConfig};
+
+use view::Mode;
+
+fn main() {
+    let mode = if std::env::args().any(|argument| argument == "repo") {
+        Mode::Repository
+    } else {
+        Mode::Question
+    };
+    let config = match ConfigFile::load_or_default() {
+        Ok((config, _)) => config.quick_ask,
+        Err(error) => {
+            tracing::warn!(%error, "could not read config.toml; using the default quick-ask settings");
+            QuickAskConfig::default()
+        }
+    };
+
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        gpui_kit::component::Theme::sync_system_appearance(None, cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        if let Err(error) = view::open(config, mode, cx) {
+            tracing::error!(%error, "could not open the quick-ask window");
+            cx.quit();
+        }
+        cx.activate(true);
+    });
+}
