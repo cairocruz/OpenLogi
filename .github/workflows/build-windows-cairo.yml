@@ -5,7 +5,7 @@ name: Build Windows (Cairo)
 on:
   workflow_dispatch:
   push:
-    branches: [cairo]
+    branches: [cairo, cairo-v2]
 
 jobs:
   windows:
@@ -36,7 +36,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --target x86_64-pc-windows-msvc \
-            -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
+            -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi \
+            -p openlogi-quickask
 
       - name: Montar a pasta do programa
         shell: pwsh
@@ -46,6 +47,8 @@ jobs:
           Copy-Item "$r\openlogi-desktop.exe" stage\OpenLogi.exe
           Copy-Item "$r\openlogi-overlay.exe" stage\openlogi-overlay.exe
           Copy-Item "$r\openlogi-agent.exe" stage\openlogi-agent.exe
+          # O agente abre a janela de pergunta rápida pelo exe ao lado dele.
+          Copy-Item "$r\openlogi-quickask.exe" stage\openlogi-quickask.exe
           Copy-Item "$r\openlogi.exe" stage\bin\openlogi.exe
           Get-ChildItem stage -Recurse -File | Format-Table FullName, Length
 
