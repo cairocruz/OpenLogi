@@ -34,7 +34,7 @@ fn main() {
         }
     };
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(Assets);
     app.run(move |cx| {
         gpui_kit::init(cx);
         gpui_kit::component::Theme::sync_system_appearance(None, cx);
@@ -50,4 +50,22 @@ fn main() {
         }
         cx.activate(true);
     });
+}
+
+/// The bar's glyphs from OpenLogi's action icons, then the widget kit's own.
+struct Assets;
+
+impl gpui::AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match openlogi_ui::action_icons::ActionIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        let mut found = openlogi_ui::action_icons::ActionIcons.list(path)?;
+        found.extend(gpui_kit::assets::Assets.list(path)?);
+        Ok(found)
+    }
 }

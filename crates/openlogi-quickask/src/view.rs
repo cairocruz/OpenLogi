@@ -5,14 +5,13 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Icon, Sizable as _, h_flex,
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewState},
     v_flex,
@@ -23,6 +22,18 @@ use crate::claude::{self, ClaudeEvent, Request};
 
 /// How often streamed answer text is moved into the window.
 const STREAM_POLL: Duration = Duration::from_millis(40);
+/// The bar's width, and the window's.
+const WIDTH: f32 = 680.0;
+/// The bar alone, which is all the window shows until the first answer.
+const BAR_HEIGHT: f32 = 58.0;
+/// The row of repository chips under the bar in repository mode.
+const CHIPS_HEIGHT: f32 = 40.0;
+/// The window once a conversation is showing.
+const EXPANDED_HEIGHT: f32 = 460.0;
+/// The bar's leading picture or icon.
+const ICON_SIZE: f32 = 20.0;
+/// Where text below the bar starts, in line with the prompt after the icon.
+const INDENT: f32 = 16.0 + ICON_SIZE + 12.0;
 
 /// What the window answers about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +110,7 @@ impl QuickAsk {
         self.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder(mode), window, cx);
         });
+        self.fit_window(window);
         cx.notify();
     }
 
@@ -143,6 +155,7 @@ impl QuickAsk {
         self.answer
             .update(cx, |answer, cx| answer.push_str(&echo, cx));
         self.has_answer = true;
+        self.fit_window(window);
         self.status = Some("Pensando…".into());
 
         let (sender, receiver) = mpsc::channel();
@@ -226,110 +239,214 @@ impl QuickAsk {
         !finished
     }
 
-    fn mode_button(
+    fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.mode {
+            Mode::Question => Mode::Repository,
+            Mode::Repository => Mode::Question,
+        };
+        self.set_mode(next, window, cx);
+    }
+
+    /// The window's height for what it shows now: the bar alone, the bar
+    /// with the repository chips, or the whole conversation.
+    fn height(&self) -> Pixels {
+        if self.has_answer {
+            px(EXPANDED_HEIGHT)
+        } else if self.mode == Mode::Repository {
+            px(BAR_HEIGHT + CHIPS_HEIGHT)
+        } else {
+            px(BAR_HEIGHT)
+        }
+    }
+
+    fn fit_window(&self, window: &mut Window) {
+        window.resize(gpui::size(px(WIDTH), self.height()));
+    }
+
+    fn mode_chip(
         &self,
-        id: &'static str,
-        label: &'static str,
-        mode: Mode,
+        accent: Hsla,
+        muted: Hsla,
+        border: Hsla,
         cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(id)
-            .label(label)
-            .small()
-            .ghost()
-            .selected(self.mode == mode)
-            .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
+    ) -> Stateful<Div> {
+        let label = match self.mode {
+            Mode::Question => "Rápida · Tab",
+            Mode::Repository => "Repo · Tab",
+        };
+        div()
+            .id("mode-chip")
+            .flex_none()
+            .px_2p5()
+            .py_0p5()
+            .rounded_full()
+            .text_xs()
+            .border_1()
+            .map(|chip| match self.mode {
+                Mode::Question => chip.border_color(border).text_color(muted),
+                Mode::Repository => chip.border_color(accent).text_color(accent),
+            })
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_mode(window, cx)))
+            .child(label)
+    }
+
+    fn repo_chips(&self, accent: Hsla, muted: Hsla, border: Hsla, cx: &mut Context<Self>) -> Div {
+        let chips: Vec<_> = self
+            .config
+            .repos
+            .iter()
+            .enumerate()
+            .map(|(index, repository)| {
+                let selected = index == self.repository;
+                div()
+                    .id(("repo", index))
+                    .px_2p5()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_xs()
+                    .border_1()
+                    .cursor_pointer()
+                    .map(|chip| {
+                        if selected {
+                            chip.border_color(accent).text_color(accent)
+                        } else {
+                            chip.border_color(border).text_color(muted)
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_repository(index, cx)))
+                    .child(SharedString::from(repository.name.clone()))
+            })
+            .collect();
+        let empty = chips.is_empty();
+        h_flex()
+            .h(px(CHIPS_HEIGHT))
+            .pl(px(INDENT))
+            .pr_4()
+            .gap_1p5()
+            .flex_wrap()
+            .children(chips)
+            .when(empty, |row| {
+                row.text_xs()
+                    .text_color(muted)
+                    .child("Adicione repositórios em [quick_ask] repos no config.toml.")
+            })
+    }
+
+    fn leading_icon(&self, muted: Hsla) -> AnyElement {
+        match (&self.config.icon, self.mode) {
+            (Some(path), Mode::Question) => img(std::path::PathBuf::from(path))
+                .size(px(ICON_SIZE))
+                .flex_none()
+                .into_any_element(),
+            (_, Mode::Question) => Icon::empty()
+                .path("action-icons/sparkles.svg")
+                .size(px(ICON_SIZE))
+                .text_color(muted)
+                .into_any_element(),
+            (_, Mode::Repository) => Icon::empty()
+                .path("action-icons/git-branch.svg")
+                .size(px(ICON_SIZE))
+                .text_color(muted)
+                .into_any_element(),
+        }
     }
 }
 
 fn placeholder(mode: Mode) -> &'static str {
     match mode {
-        Mode::Question => "Pergunte ao Claude…",
-        Mode::Repository => "Pergunte sobre o código do repositório…",
+        Mode::Question => "Como posso ajudar você hoje?",
+        Mode::Repository => "Pergunte sobre o repositório…",
     }
 }
 
 impl Render for QuickAsk {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
-        let repos: Vec<(usize, SharedString)> = self
-            .config
-            .repos
-            .iter()
-            .enumerate()
-            .map(|(index, repository)| (index, SharedString::from(repository.name.clone())))
-            .collect();
-        let showing_repos = self.mode == Mode::Repository;
-        let selected_repository = self.repository;
-        let repo_buttons: Vec<_> = repos
-            .into_iter()
-            .map(|(index, name)| {
-                Button::new(("repo", index))
-                    .label(name)
-                    .small()
-                    .outline()
-                    .selected(index == selected_repository)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_repository(index, cx)))
-            })
-            .collect();
-        let no_repos = showing_repos && repo_buttons.is_empty();
+        let (background, border, muted, accent) = (
+            theme.background,
+            theme.border,
+            theme.muted_foreground,
+            theme.primary,
+        );
+        let model = SharedString::from(self.config.model.clone());
 
         v_flex()
             .id("quick-ask")
             .size_full()
-            .p_3()
-            .gap_2()
+            .overflow_hidden()
             .bg(background)
             .border_1()
             .border_color(border)
-            .rounded_xl()
-            .capture_key_down(|event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.quit();
+            .rounded(px(16.0))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => cx.quit(),
+                    "tab" => {
+                        this.toggle_mode(window, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
                 }
-            })
-            .child(Input::new(&self.input).large())
+            }))
             .child(
                 h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(self.mode_button("mode-question", "Pergunta rápida", Mode::Question, cx))
-                    .child(self.mode_button("mode-repo", "Repositório", Mode::Repository, cx))
-                    .when(showing_repos, |row| {
-                        row.child(div().w(px(8.0))).children(repo_buttons)
-                    }),
+                    .flex_none()
+                    .h(px(BAR_HEIGHT))
+                    .px_4()
+                    .gap_3()
+                    .when(self.has_answer, |bar| bar.border_b_1().border_color(border))
+                    .child(self.leading_icon(muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.input).appearance(false).large()),
+                    )
+                    .when(self.has_answer, |bar| {
+                        bar.child(div().flex_none().text_xs().text_color(muted).child(model))
+                    })
+                    .child(self.mode_chip(accent, muted, border, cx)),
             )
-            .when(no_repos, |column| {
-                column.child(div().text_sm().text_color(muted).child(
-                    "Adicione repositórios em [[quick_ask.repos]] no config.toml do OpenLogi.",
-                ))
+            .when(self.mode == Mode::Repository, |column| {
+                column.child(self.repo_chips(accent, muted, border, cx))
             })
             .when(self.has_answer, |column| {
-                column.child(
-                    div()
-                        .id("answer")
-                        .flex_1()
-                        .w_full()
-                        .track_scroll(&self.scroll)
-                        .overflow_y_scroll()
-                        .child(TextView::new(&self.answer).selectable(true)),
-                )
+                column
+                    .child(
+                        div()
+                            .id("answer")
+                            .flex_1()
+                            .w_full()
+                            .pl(px(INDENT))
+                            .pr_4()
+                            .py_3()
+                            .track_scroll(&self.scroll)
+                            .overflow_y_scroll()
+                            .child(TextView::new(&self.answer).selectable(true)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .px_4()
+                            .pb_2()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(self.status.clone().unwrap_or_default())
+                            .child("Enter envia · Tab troca o modo · Esc fecha"),
+                    )
             })
-            .child(
-                h_flex()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(self.status.clone().unwrap_or_default())
-                    .child("Enter envia · Esc fecha"),
-            )
     }
 }
 
 /// Open the window for `config` in `mode`.
 pub fn open(config: QuickAskConfig, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
-    let size = gpui::size(px(760.0), px(520.0));
+    let height = if mode == Mode::Repository {
+        BAR_HEIGHT + CHIPS_HEIGHT
+    } else {
+        BAR_HEIGHT
+    };
+    let size = gpui::size(px(WIDTH), px(height));
     let bounds = cx.primary_display().map_or_else(
         || gpui::Bounds::centered(None, size, cx),
         |display| {
@@ -337,7 +454,7 @@ pub fn open(config: QuickAskConfig, mode: Mode, cx: &mut App) -> anyhow::Result<
             gpui::Bounds::new(
                 gpui::point(
                     screen.origin.x + (screen.size.width - size.width) / 2.0,
-                    screen.origin.y + px(96.0),
+                    screen.origin.y + screen.size.height / 5.0,
                 ),
                 size,
             )

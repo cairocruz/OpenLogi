@@ -6447,6 +6447,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "openlogi-core",
+ "openlogi-ui",
  "serde_json",
  "tracing",
 ]

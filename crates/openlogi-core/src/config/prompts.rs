@@ -416,6 +416,9 @@ pub struct QuickAskConfig {
     /// Repositories offered by the window's repository mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<QuickAskRepo>,
+    /// A picture file drawn at the left of the bar, such as a logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl QuickAskConfig {
@@ -432,6 +435,7 @@ impl Default for QuickAskConfig {
             model: default_model(),
             launcher: default_launcher(),
             repos: Vec::new(),
+            icon: None,
         }
     }
 }
