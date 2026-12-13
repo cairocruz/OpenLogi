@@ -85,12 +85,17 @@ pub fn clipboard_text() -> Option<String> {
 }
 
 /// Copy the selection and open `template` with it URL-encoded in place of
-/// every `{}`. Nothing opens when nothing is selected.
+/// every `{}`. A site that takes no query in its URL gets a template without
+/// `{}`: the selection is then left on the clipboard, ready to paste there.
+/// With nothing selected the site still opens, so the slot also works as a
+/// plain shortcut to it.
 pub(super) fn search_selection(template: &str) {
-    // With nothing selected the site still opens, with an empty query, so the
-    // slot works as a plain shortcut to it.
     let selection = copy_selection().unwrap_or_default();
-    let url = template.replace("{}", &urlencoding::encode(selection.trim()));
+    let selection = selection.trim();
+    if !template.contains("{}") && !selection.is_empty() {
+        platform::clipboard_write(selection);
+    }
+    let url = template.replace("{}", &urlencoding::encode(selection));
     if let Err(error) = opener::open(&url) {
         tracing::warn!(%error, "could not open the search URL");
     }

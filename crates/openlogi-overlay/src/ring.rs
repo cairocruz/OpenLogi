@@ -54,7 +54,7 @@ impl Geometry {
     pub(crate) const fn of(size: ActionRingSize) -> Self {
         match size {
             ActionRingSize::Small => Self {
-                window: 400.0,
+                window: 480.0,
                 radius: 62.0,
                 fan_radius: 114.0,
                 slot: 36.0,
@@ -66,7 +66,7 @@ impl Geometry {
                 cancel_glyph: 12.0,
             },
             ActionRingSize::Medium => Self {
-                window: 450.0,
+                window: 550.0,
                 radius: 76.0,
                 fan_radius: 136.0,
                 slot: 44.0,
@@ -78,7 +78,7 @@ impl Geometry {
                 cancel_glyph: 14.0,
             },
             ActionRingSize::Large => Self {
-                window: 530.0,
+                window: 630.0,
                 radius: 96.0,
                 fan_radius: 168.0,
                 slot: 54.0,
@@ -1456,15 +1456,16 @@ mod tests {
                 Size::new(px(1920.0), px(1080.0)),
             )
         };
-        // A medium ring's panel is 450 pt across, with room for a fan.
+        // A medium ring's panel is 550 pt across, with room for a fan and
+        // its labels.
         assert_eq!(
             at_pointer(ActionRingSize::Medium),
-            Some(point(px(675.0), px(275.0)))
+            Some(point(px(625.0), px(225.0)))
         );
-        // A large ring's panel is 530 pt across.
+        // A large ring's panel is 630 pt across.
         assert_eq!(
             at_pointer(ActionRingSize::Large),
-            Some(point(px(635.0), px(235.0)))
+            Some(point(px(585.0), px(185.0)))
         );
     }
 
@@ -1477,7 +1478,7 @@ mod tests {
                 Some(point(px(4.0), px(1076.0))),
                 Size::new(px(1920.0), px(1080.0))
             ),
-            Some(point(px(0.0), px(630.0)))
+            Some(point(px(0.0), px(530.0)))
         );
     }
 
