@@ -14,6 +14,7 @@
 )]
 
 mod claude;
+mod glass_test;
 mod platform;
 mod store;
 mod view;
@@ -21,6 +22,14 @@ mod view;
 use view::Mode;
 
 fn main() {
+    if std::env::args().any(|argument| argument == "--glass-test") {
+        gpui_kit::application().with_assets(Assets).run(|cx| {
+            gpui_kit::init(cx);
+            glass_test::open(cx);
+            cx.activate(true);
+        });
+        return;
+    }
     let mode = if std::env::args().any(|argument| argument == "repo") {
         Mode::Repository
     } else {
