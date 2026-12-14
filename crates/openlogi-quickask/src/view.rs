@@ -257,6 +257,7 @@ impl QuickAsk {
                 }),
             ];
         input.update(cx, |input, cx| input.focus(window, cx));
+        crate::platform::frameless(window, cx);
         Self {
             store,
             mode,

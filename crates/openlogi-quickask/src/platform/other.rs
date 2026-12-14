@@ -21,6 +21,9 @@ impl Glass {
     pub fn follow(&self, _window: &gpui::Window) {}
 }
 
+/// The window already has no system frame here.
+pub fn frameless(_window: &gpui::Window, _cx: &mut gpui::App) {}
+
 /// Run `command` through `launcher` in a terminal window of its own.
 pub fn open_terminal(launcher: &[String], command: &str) -> io::Result<()> {
     if launcher.is_empty() {

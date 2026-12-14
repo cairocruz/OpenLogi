@@ -1,4 +1,5 @@
-//! The frosted glass under the bar, as a plain system window.
+//! The frosted glass under the bar, as a plain system window, and the bar's
+//! own window freed of the system frame.
 
 use std::cell::Cell;
 use std::io;
@@ -6,17 +7,20 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject};
+use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject};
 use windows_sys::Win32::System::Console::{
     STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GWLP_HWNDPARENT, GetWindow,
-    GetWindowRect, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GWL_STYLE, GWLP_HWNDPARENT,
+    GetClientRect, GetWindow, GetWindowLongW, RegisterClassW, SPI_SETNONCLIENTMETRICS,
+    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WM_SETTINGCHANGE, WNDCLASSW,
+    WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 use super::{GLASS_INSET, SHADOW_MARGIN};
@@ -132,27 +136,15 @@ impl Glass {
             set_attribute(bar, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
             self.bar.set(bar);
         }
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        // SAFETY: `rect` outlives this synchronous call.
-        if unsafe { GetWindowRect(bar, &raw mut rect) } == 0 {
+        let Some((left, top, width, height)) = client_area(bar) else {
             return;
-        }
+        };
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a margin of a few dozen pixels"
         )]
         let edge = ((SHADOW_MARGIN + GLASS_INSET) * window.scale_factor()).ceil() as i32;
-        let placed = (
-            rect.left + edge,
-            rect.top + edge,
-            rect.right - rect.left - 2 * edge,
-            rect.bottom - rect.top - 2 * edge,
-        );
+        let placed = (left + edge, top + edge, width - 2 * edge, height - 2 * edge);
         // SAFETY: `bar` is a live window of this thread.
         let below = unsafe { GetWindow(bar, GW_HWNDNEXT) } == self.hwnd;
         if below && self.placed.get() == Some(placed) {
@@ -182,6 +174,71 @@ impl Drop for Glass {
         // SAFETY: `self.hwnd` is the window this value created.
         unsafe { DestroyWindow(self.hwnd) };
     }
+}
+
+/// Take the system frame off the bar's window. Windows would otherwise draw
+/// its shadow and border around the whole see-through window, shadow margin
+/// included (on Windows 10, a dark line along the top), and keep invisible
+/// frame edges at its sides and bottom.
+///
+/// Restyling makes the window report a new size, which the toolkit cannot
+/// take in the middle of one of its own updates, so this runs on the event
+/// loop's next turn.
+pub fn frameless(window: &gpui::Window, cx: &mut gpui::App) {
+    let Some(bar) = hwnd_of(window) else {
+        return;
+    };
+    cx.spawn(async move |_| strip_frame(bar)).detach();
+}
+
+#[expect(unsafe_code, reason = "restyling a Win32 window")]
+fn strip_frame(bar: HWND) {
+    // The window becomes what was its client area, so the content stays put.
+    let Some((x, y, width, height)) = client_area(bar) else {
+        return;
+    };
+    // SAFETY: `bar` is a live window of this thread.
+    let style = unsafe { GetWindowLongW(bar, GWL_STYLE) }.cast_unsigned();
+    let style = (style
+        & !(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
+        | WS_POPUP;
+    // SAFETY: `bar` is a live window of this thread, and no call here runs
+    // inside the toolkit's own handling of it.
+    unsafe {
+        SetWindowLongW(bar, GWL_STYLE, style.cast_signed());
+        SetWindowPos(
+            bar,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        // The toolkit measures the frame when it makes the window and again
+        // on this notice; without it, each later resize would add the frame
+        // that is gone.
+        SendMessageW(bar, WM_SETTINGCHANGE, SPI_SETNONCLIENTMETRICS as usize, 0);
+    }
+}
+
+/// Where the bar's content sits on screen, as left, top, width and height:
+/// its client area, which is the whole window once it is frameless.
+#[expect(unsafe_code, reason = "reading a Win32 window's client area")]
+fn client_area(bar: HWND) -> Option<(i32, i32, i32, i32)> {
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: `bar` is a window of this thread, and both out-pointers outlive
+    // these synchronous calls.
+    let read = unsafe {
+        GetClientRect(bar, &raw mut client) != 0 && ClientToScreen(bar, &raw mut origin) != 0
+    };
+    read.then_some((origin.x, origin.y, client.right, client.bottom))
 }
 
 /// Run `command` through `launcher` in a console window of its own (Windows
