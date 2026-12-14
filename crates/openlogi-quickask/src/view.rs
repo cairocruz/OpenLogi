@@ -12,6 +12,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla, img,
     prelude::FluentBuilder as _, px,
 };
+use gpui_kit::base::Root;
 use gpui_kit::component::{
     Icon, Sizable as _, h_flex,
     input::{Input, InputEvent, InputState},
@@ -1274,8 +1275,12 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
         window_background: gpui::WindowBackgroundAppearance::Transparent,
         ..gpui::WindowOptions::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| QuickAsk::new(store, mode, window, cx))
+    cx.open_window(options, move |window, cx| {
+        let view = cx.new(|cx| QuickAsk::new(store, mode, window, cx));
+        // The kit's root fills the whole window with the theme's background,
+        // which would hide everything behind the bar: the shadow margin, and
+        // on Windows the glass under the panel.
+        cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
     })?;
     Ok(())
 }
