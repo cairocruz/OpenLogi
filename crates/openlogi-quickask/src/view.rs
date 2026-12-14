@@ -888,7 +888,7 @@ impl Render for QuickAsk {
             .bg(glass::fill())
             .rounded(px(WINDOW_RADIUS))
             // Windows draws the window's own border and rounds its corners
-            // (see `platform::round_corners`); a second border inside it
+            // (see `platform::dress`); a second border inside it
             // would show as a frame within the frame.
             .when(!cfg!(target_os = "windows"), |panel| {
                 panel.border_1().border_color(glass::border())
@@ -943,11 +943,6 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
             )
         },
     );
-    let background = if cfg!(target_os = "windows") {
-        gpui::WindowBackgroundAppearance::Blurred
-    } else {
-        gpui::WindowBackgroundAppearance::Transparent
-    };
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -955,11 +950,11 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
         show: true,
         is_resizable: false,
         is_minimizable: false,
-        window_background: background,
+        window_background: crate::platform::BACKGROUND,
         ..gpui::WindowOptions::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        crate::platform::round_corners(window);
+        crate::platform::dress(window);
         cx.new(|cx| QuickAsk::new(store, mode, window, cx))
     })?;
     Ok(())
