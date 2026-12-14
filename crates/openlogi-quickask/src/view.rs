@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem,
-    Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla, img,
+    Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla, img,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
@@ -20,7 +20,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::QuickAskRepo;
 
-use crate::claude::{self, ClaudeEvent, Request};
+use crate::claude::{self, ClaudeEvent, Permission, Request};
 use crate::platform::{Glass, HAS_GLASS, PANEL_RADIUS, SHADOW_MARGIN};
 use crate::store::Store;
 
@@ -34,6 +34,8 @@ const BAR_HEIGHT: f32 = 62.0;
 const CHIPS_HEIGHT: f32 = 46.0;
 /// One row of the model menu.
 const MODEL_ROW_HEIGHT: f32 = 52.0;
+/// The titles over the model menu's two columns.
+const MENU_TITLE_HEIGHT: f32 = 24.0;
 /// The conversation area once a question has been asked.
 const CONVERSATION_HEIGHT: f32 = 360.0;
 /// The keys and status line under the conversation.
@@ -51,6 +53,45 @@ const MODELS: [(&str, &str, &str); 4] = [
     ("haiku", "Haiku", "Perguntas rápidas, resposta veloz"),
 ];
 
+/// What Claude may do, as the model menu offers it: the permission, its
+/// name, what it allows and its icon.
+const PERMISSIONS: [(Permission, &str, &str, &str); 3] = [
+    (
+        Permission::ReadOnly,
+        "Ler e pesquisar",
+        "Lê e pesquisa; não muda nada",
+        "icons/eye.svg",
+    ),
+    (
+        Permission::Auto,
+        "Automático",
+        "Age sozinho; barra o arriscado",
+        "icons/shield-check.svg",
+    ),
+    (
+        Permission::Everything,
+        "Tudo liberado",
+        "Sem checagem; vale até fechar",
+        "icons/zap.svg",
+    ),
+];
+
+/// The note under an answer naming the tools its permission kept Claude
+/// from, with the way forward.
+fn denied_note(tools: &[String], permission: Permission) -> String {
+    let names: Vec<&str> = tools
+        .iter()
+        // An MCP tool reads `mcp__<server>__<tool>`; its own name is enough.
+        .map(|tool| tool.rsplit_once("__").map_or(tool.as_str(), |(_, name)| name))
+        .collect();
+    let way = if permission == Permission::ReadOnly {
+        "Troque para Automático no menu do modelo e peça de novo, ou continue no Claude Code."
+    } else {
+        "O Claude Code achou arriscado fazer sem perguntar; continue no Claude Code para aprovar."
+    };
+    format!("Sem permissão para {}. {way}", names.join(", "))
+}
+
 /// What to do about a failure Claude Code reported, when it is a known one.
 fn failure_hint(reason: &str) -> Option<&'static str> {
     let reason = reason.to_lowercase();
@@ -58,6 +99,23 @@ fn failure_hint(reason: &str) -> Option<&'static str> {
         Some(
             "**O login do Claude Code expirou.** Abra um terminal, rode `claude` e digite `/login`. \
              Depois é só perguntar de novo.",
+        )
+    } else if [
+        "permission mode",
+        "permission-mode",
+        "auto mode",
+        "bypasspermissions",
+    ]
+    .iter()
+    .any(|term| reason.contains(term))
+    {
+        Some(
+            "**Essa permissão não está disponível neste Claude Code** (versão antiga ou \
+             bloqueada pela empresa). Rode `claude update` ou troque a permissão no menu do modelo.",
+        )
+    } else if reason.contains("unknown option") {
+        Some(
+            "**O Claude Code deste PC está desatualizado.** Rode `claude update` e pergunte de novo.",
         )
     } else if reason.contains("not found") && reason.contains("claude") {
         Some(
@@ -97,6 +155,14 @@ mod glass {
     pub fn bubble() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.12)
     }
+    /// A warning: the note naming what an answer's permission denied.
+    pub fn warning() -> Hsla {
+        hsla(38.0 / 360.0, 1.0, 0.71, 1.0)
+    }
+    /// The column titles of the model menu.
+    pub fn faint() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.45)
+    }
     /// The strip along the panel's edge the glass window does not reach.
     pub fn rim() -> Hsla {
         hsla(0.0, 0.11, 0.07, 0.25)
@@ -128,6 +194,8 @@ struct Turn {
     answer: Entity<TextViewState>,
     /// The answer as plain text, for Copy.
     text: String,
+    /// What the answer's permission kept Claude from, when anything.
+    denied: Option<SharedString>,
 }
 
 pub struct QuickAsk {
@@ -138,6 +206,9 @@ pub struct QuickAsk {
     input: Entity<InputState>,
     turns: Vec<Turn>,
     scroll: ScrollHandle,
+    /// What Claude may do. Everything but [`Permission::Everything`] is
+    /// remembered, so that one lasts until the window closes.
+    permission: Permission,
     /// The conversation the next question continues.
     session: Option<String>,
     events: Option<Receiver<ClaudeEvent>>,
@@ -153,6 +224,7 @@ pub struct QuickAsk {
 
 impl QuickAsk {
     pub fn new(store: Store, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let permission = Permission::from_key(&store.quick_ask().permission);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder(mode)));
         let subscriptions =
             vec![
@@ -181,6 +253,7 @@ impl QuickAsk {
             input,
             turns: Vec::new(),
             scroll: ScrollHandle::new(),
+            permission,
             session: None,
             events: None,
             status: None,
@@ -232,12 +305,20 @@ impl QuickAsk {
     }
 
     /// Switch the model the next question goes to, and remember it. The
-    /// conversation carries on.
-    fn set_model(&mut self, alias: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// conversation carries on, and the menu stays open for the permission.
+    fn set_model(&mut self, alias: &'static str, cx: &mut Context<Self>) {
         self.store
             .update(|settings| alias.clone_into(&mut settings.model));
-        self.model_menu = false;
-        self.fit_window(window);
+        cx.notify();
+    }
+
+    /// Switch what Claude may do from the next question on.
+    fn set_permission(&mut self, permission: Permission, cx: &mut Context<Self>) {
+        self.permission = permission;
+        if permission != Permission::Everything {
+            self.store
+                .update(|settings| permission.key().clone_into(&mut settings.permission));
+        }
         cx.notify();
     }
 
@@ -363,6 +444,7 @@ impl QuickAsk {
             question: question.clone().into(),
             answer,
             text: String::new(),
+            denied: None,
         });
         self.model_menu = false;
         self.fit_window(window);
@@ -374,12 +456,14 @@ impl QuickAsk {
         let (sender, receiver) = mpsc::channel();
         self.events = Some(receiver);
         let resume = self.session.clone();
+        let permission = self.permission;
         std::thread::spawn(move || {
             claude::run(
                 &settings.launcher,
                 &Request {
                     prompt: &question,
                     model: &settings.model,
+                    permission,
                     repository: repository.as_deref(),
                     resume: resume.as_deref(),
                 },
@@ -418,6 +502,11 @@ impl QuickAsk {
                 }
                 Ok(ClaudeEvent::Tool(tool)) => {
                     self.status = Some(format!("Consultando o código ({tool})").into());
+                }
+                Ok(ClaudeEvent::Denied(tools)) => {
+                    if let Some(turn) = self.turns.last_mut() {
+                        turn.denied = Some(denied_note(&tools, self.permission).into());
+                    }
                 }
                 Ok(ClaudeEvent::Done { session }) => {
                     self.session = session;
@@ -470,7 +559,8 @@ impl QuickAsk {
     fn height(&self) -> Pixels {
         let mut height = BAR_HEIGHT;
         if self.model_menu {
-            height += MODEL_ROW_HEIGHT * 4.0 + 12.0;
+            // The four models outnumber the three permissions.
+            height += MENU_TITLE_HEIGHT + MODEL_ROW_HEIGHT * 4.0 + 12.0;
         }
         if self.mode == Mode::Repository {
             height += CHIPS_HEIGHT;
@@ -538,8 +628,19 @@ impl QuickAsk {
     }
 
     fn model_chip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let unchecked = self.permission == Permission::Everything;
         pill("model-chip", self.model_menu)
-            .gap_1()
+            .gap_1p5()
+            .child(
+                Icon::empty()
+                    .path(permission_icon(self.permission))
+                    .size(px(13.0))
+                    .text_color(if unchecked {
+                        glass::warning()
+                    } else {
+                        glass::muted()
+                    }),
+            )
             .child(self.model_name())
             .child(
                 Icon::empty()
@@ -608,46 +709,31 @@ impl QuickAsk {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit(window, cx)))
     }
 
+    /// The models beside what Claude may do, each list with its choice checked.
     fn model_menu(&self, cx: &mut Context<Self>) -> Div {
         let current = self.store.quick_ask().model.clone();
-        v_flex()
+        let models = MODELS.iter().map(|&(alias, name, blurb)| {
+            menu_row(alias, None, name, blurb, alias == current)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_model(alias, cx)))
+        });
+        let permissions = PERMISSIONS.iter().map(|&(permission, name, blurb, icon)| {
+            menu_row(
+                permission.key(),
+                Some(icon),
+                name,
+                blurb,
+                permission == self.permission,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.set_permission(permission, cx)))
+        });
+        h_flex()
             .flex_none()
+            .items_start()
             .px_2()
             .pb_3()
-            .children(MODELS.iter().map(|&(alias, name, blurb)| {
-                let selected = alias == current;
-                h_flex()
-                    .id(alias)
-                    .h(px(MODEL_ROW_HEIGHT))
-                    .px_3()
-                    .rounded_xl()
-                    .justify_between()
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(glass::bubble()))
-                    .hover(|row| row.bg(glass::pill()))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.set_model(alias, window, cx)),
-                    )
-                    .child(
-                        v_flex()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(glass::text())
-                                    .child(name),
-                            )
-                            .child(div().text_xs().text_color(glass::muted()).child(blurb)),
-                    )
-                    .when(selected, |row| {
-                        row.child(
-                            Icon::empty()
-                                .path("icons/check.svg")
-                                .size(px(16.0))
-                                .text_color(glass::text()),
-                        )
-                    })
-            }))
+            .gap_3()
+            .child(menu_column("models", "MODELO").children(models))
+            .child(menu_column("permissions", "PERMISSÃO").children(permissions))
     }
 
     fn repo_pills(&self, cx: &mut Context<Self>) -> Div {
@@ -758,6 +844,9 @@ impl QuickAsk {
                                             .flex_1()
                                             .text_color(glass::text())
                                             .child(TextView::new(&turn.answer).selectable(true))
+                                            .when_some(turn.denied.clone(), |answer, note| {
+                                                answer.child(denied_line(note))
+                                            })
                                             .when(index == last && !streaming, |answer| {
                                                 answer.child(Self::answer_actions(cx))
                                             }),
@@ -821,6 +910,100 @@ impl QuickAsk {
                     .child(key_hint("Esc", "fechar")),
             )
     }
+}
+
+/// The icon that stands for `permission`.
+fn permission_icon(permission: Permission) -> &'static str {
+    PERMISSIONS
+        .iter()
+        .find(|(entry, ..)| *entry == permission)
+        .map_or("icons/shield-check.svg", |&(.., icon)| icon)
+}
+
+/// A titled column of the model menu.
+fn menu_column(id: &'static str, title: &'static str) -> Stateful<Div> {
+    v_flex().id(id).flex_1().min_w_0().child(
+        div()
+            .h(px(MENU_TITLE_HEIGHT))
+            .px_3()
+            .flex()
+            .items_center()
+            .text_xs()
+            .text_color(glass::faint())
+            .child(title),
+    )
+}
+
+/// One choice in the model menu: an icon when it has one, its name over
+/// what it does, and a check when chosen.
+fn menu_row(
+    id: impl Into<ElementId>,
+    icon: Option<&'static str>,
+    name: &'static str,
+    blurb: &'static str,
+    selected: bool,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(MODEL_ROW_HEIGHT))
+        .px_3()
+        .gap_2p5()
+        .rounded_xl()
+        .cursor_pointer()
+        .when(selected, |row| row.bg(glass::bubble()))
+        .hover(|row| row.bg(glass::pill()))
+        .when_some(icon, |row, icon| {
+            row.child(
+                Icon::empty()
+                    .path(icon)
+                    .size(px(16.0))
+                    .text_color(glass::muted()),
+            )
+        })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(glass::text())
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(glass::muted())
+                        .truncate()
+                        .child(blurb),
+                ),
+        )
+        .when(selected, |row| {
+            row.child(
+                Icon::empty()
+                    .path("icons/check.svg")
+                    .size(px(16.0))
+                    .text_color(glass::text()),
+            )
+        })
+}
+
+/// The warning under an answer whose permission kept Claude from a tool.
+fn denied_line(note: SharedString) -> Div {
+    h_flex()
+        .mt_2()
+        .gap_1p5()
+        .items_start()
+        .text_xs()
+        .text_color(glass::warning())
+        .child(
+            Icon::empty()
+                .path("icons/triangle-alert.svg")
+                .size(px(13.0))
+                .mt(px(1.0)),
+        )
+        .child(div().flex_1().child(note))
 }
 
 fn placeholder(mode: Mode) -> &'static str {
@@ -1006,7 +1189,32 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::failure_hint;
+    use super::{Permission, denied_note, failure_hint};
+
+    #[test]
+    fn a_denied_tool_is_named_with_the_way_forward() {
+        let read = denied_note(
+            &["WebSearch".into(), "mcp__github__create_issue".into()],
+            Permission::ReadOnly,
+        );
+        assert!(read.starts_with("Sem permissão para WebSearch, create_issue."));
+        assert!(read.contains("Automático"));
+        assert!(
+            denied_note(&["Bash".into()], Permission::Auto).contains("continue no Claude Code")
+        );
+    }
+
+    #[test]
+    fn an_unavailable_permission_or_old_claude_code_says_to_update() {
+        assert!(
+            failure_hint("Error: auto mode is disabled by your organization")
+                .is_some_and(|hint| hint.contains("claude update"))
+        );
+        assert!(
+            failure_hint("error: unknown option '--permission-mode'")
+                .is_some_and(|hint| hint.contains("claude update"))
+        );
+    }
 
     #[test]
     fn an_expired_login_gets_a_way_out_and_other_failures_none() {

@@ -17,10 +17,76 @@ pub enum ClaudeEvent {
     Text(String),
     /// Claude started using a tool (reading files, searching the code).
     Tool(String),
+    /// The run's permission kept Claude from these tools.
+    Denied(Vec<String>),
     /// The answer is complete; `session` continues the conversation.
     Done { session: Option<String> },
     /// The run failed, with what it reported.
     Failed(String),
+}
+
+/// What Claude may do without asking. The window has no way to ask, so a
+/// tool call the permission leaves out is denied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Permission {
+    /// Read files and search the web; change nothing.
+    ReadOnly,
+    /// Anything Claude Code's background safety checks let through.
+    #[default]
+    Auto,
+    /// Anything, unchecked.
+    Everything,
+}
+
+impl Permission {
+    /// Every permission, in menu order.
+    pub const ALL: [Self; 3] = [Self::ReadOnly, Self::Auto, Self::Everything];
+
+    /// The `[quick_ask] permission` value that names this permission.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read",
+            Self::Auto => "auto",
+            Self::Everything => "all",
+        }
+    }
+
+    /// The permission `[quick_ask] permission` names, or the default for a
+    /// value it does not know.
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|permission| permission.key() == key)
+            .unwrap_or_else(|| {
+                tracing::warn!(key, "unknown [quick_ask] permission; using auto");
+                Self::default()
+            })
+    }
+
+    /// The `claude` flags that grant it.
+    const fn flags(self) -> &'static str {
+        match self {
+            // `dontAsk` runs reads inside the working directory and the tools
+            // named here, and denies everything else without asking.
+            Self::ReadOnly => "--permission-mode dontAsk --allowedTools WebSearch WebFetch",
+            Self::Auto => "--permission-mode auto",
+            Self::Everything => "--permission-mode bypassPermissions",
+        }
+    }
+
+    /// What the system prompt tells Claude about it.
+    const fn instructions(self) -> &'static str {
+        match self {
+            Self::ReadOnly => {
+                "Nesta janela você só pode ler arquivos e pesquisar na web. Se o pedido \
+                 exigir editar arquivos ou rodar comandos, diga o que faria e avise que dá \
+                 para liberar em Permissão, no menu do modelo."
+            }
+            Self::Auto | Self::Everything => {
+                "Se o usuário pedir uma mudança, faça e diga em uma linha o que mudou."
+            }
+        }
+    }
 }
 
 /// What to ask and where.
@@ -29,6 +95,8 @@ pub struct Request<'a> {
     pub prompt: &'a str,
     /// The `--model` alias or name.
     pub model: &'a str,
+    /// What Claude may do while answering.
+    pub permission: Permission,
     /// The repository to answer about, as the launcher sees its path.
     pub repository: Option<&'a str>,
     /// The session to continue, after a first answer.
@@ -36,12 +104,11 @@ pub struct Request<'a> {
 }
 
 const QUESTION_SYSTEM_PROMPT: &str = "Você está respondendo numa janela de pergunta rápida. \
-     Responda em português do Brasil, de forma direta e curta, usando markdown. \
-     Não crie nem edite arquivos.";
+     Responda em português do Brasil, de forma direta e curta, usando markdown.";
 
 const REPOSITORY_SYSTEM_PROMPT: &str = "Você está respondendo perguntas sobre o código do \
      repositório atual. Leia os arquivos que precisar e responda em português do Brasil, de \
-     forma direta, citando os caminhos dos arquivos relevantes. Não crie nem edite arquivos.";
+     forma direta, citando os caminhos dos arquivos relevantes.";
 
 /// Quote `text` for a POSIX shell.
 fn shell_quote(text: &str) -> String {
@@ -88,21 +155,27 @@ fn shell_directory(path: &str) -> String {
     }
 }
 
+/// The `cd` into `repository`, or into the home directory without one.
+fn change_directory(repository: Option<&str>) -> String {
+    let directory = repository.map_or_else(|| "~".to_owned(), shell_directory);
+    format!("cd {directory}")
+}
+
 /// The shell command line that runs `request`, for the launcher to execute.
 pub fn shell_command(request: &Request<'_>) -> String {
-    let directory = request
-        .repository
-        .map_or_else(|| "~".to_owned(), shell_directory);
     let system = if request.repository.is_some() {
         REPOSITORY_SYSTEM_PROMPT
     } else {
         QUESTION_SYSTEM_PROMPT
     };
+    let system = format!("{system} {}", request.permission.instructions());
     let mut command = format!(
-        "cd {directory} && claude -p --output-format stream-json --verbose \
-         --include-partial-messages --model {} --append-system-prompt {}",
+        "{} && claude -p --output-format stream-json --verbose \
+         --include-partial-messages {} --model {} --append-system-prompt {}",
+        change_directory(request.repository),
+        request.permission.flags(),
         shell_quote(request.model),
-        shell_quote(system),
+        shell_quote(&system),
     );
     if let Some(session) = request.resume {
         command.push_str(" --resume ");
@@ -138,6 +211,11 @@ impl StreamParser {
                 Vec::new()
             }
             Some("result") => {
+                let denied = denied_tools(&value);
+                let mut events = Vec::new();
+                if !denied.is_empty() {
+                    events.push(ClaudeEvent::Denied(denied));
+                }
                 let failed = value
                     .get("is_error")
                     .and_then(Value::as_bool)
@@ -148,12 +226,13 @@ impl StreamParser {
                         .get("result")
                         .and_then(Value::as_str)
                         .unwrap_or("Claude Code não conseguiu responder.");
-                    vec![ClaudeEvent::Failed(reason.to_owned())]
+                    events.push(ClaudeEvent::Failed(reason.to_owned()));
                 } else {
-                    vec![ClaudeEvent::Done {
+                    events.push(ClaudeEvent::Done {
                         session: self.session.clone(),
-                    }]
+                    });
                 }
+                events
             }
             _ => Vec::new(),
         }
@@ -186,6 +265,24 @@ impl StreamParser {
             _ => Vec::new(),
         }
     }
+}
+
+/// The tools a run's permission kept Claude from, each named once.
+fn denied_tools(result: &Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let denials = result
+        .get("permission_denials")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for denial in denials {
+        if let Some(name) = denial.get("tool_name").and_then(Value::as_str)
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
 }
 
 /// The text blocks of a complete `assistant` message.
@@ -276,6 +373,7 @@ mod tests {
         let command = shell_command(&Request {
             prompt: "ignored: it goes to stdin",
             model: "opus",
+            permission: Permission::Auto,
             repository: Some("/home/me/it's here"),
             resume: Some("abc"),
         });
@@ -287,10 +385,54 @@ mod tests {
             shell_command(&Request {
                 prompt: "",
                 model: "opus",
+                permission: Permission::Auto,
                 repository: None,
                 resume: None,
             })
             .starts_with("cd ~ && ")
+        );
+    }
+
+    #[test]
+    fn each_permission_reaches_claude_and_its_system_prompt() {
+        let command = |permission| {
+            shell_command(&Request {
+                prompt: "",
+                model: "haiku",
+                permission,
+                repository: None,
+                resume: None,
+            })
+        };
+        let read = command(Permission::ReadOnly);
+        assert!(
+            read.contains("--permission-mode dontAsk --allowedTools WebSearch WebFetch --model")
+        );
+        assert!(read.contains("só pode ler arquivos"));
+        assert!(command(Permission::Auto).contains("--permission-mode auto --model"));
+        assert!(
+            command(Permission::Everything).contains("--permission-mode bypassPermissions --model")
+        );
+        assert!(!command(Permission::Auto).contains("só pode ler"));
+        for permission in Permission::ALL {
+            assert_eq!(Permission::from_key(permission.key()), permission);
+        }
+        assert_eq!(Permission::from_key("tudo"), Permission::Auto);
+    }
+
+    #[test]
+    fn denied_tools_are_reported_before_the_answer_ends() {
+        let mut parser = StreamParser::default();
+        assert_eq!(
+            parser.line(
+                r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s2","permission_denials":[{"tool_name":"WebSearch","tool_use_id":"a"},{"tool_name":"WebSearch","tool_use_id":"b"},{"tool_name":"Bash","tool_use_id":"c"}]}"#
+            ),
+            vec![
+                ClaudeEvent::Denied(vec!["WebSearch".into(), "Bash".into()]),
+                ClaudeEvent::Done {
+                    session: Some("s2".into())
+                },
+            ]
         );
     }
 
