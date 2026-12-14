@@ -4,14 +4,18 @@
 /// follows the bar's rounded shape. Older Windows and other platforms keep
 /// their default.
 #[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "DwmSetWindowAttribute is the only way to ask for rounded corners"
+)]
 pub fn round_corners(window: &gpui::Window) {
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
 
-    let Ok(handle) = window.window_handle() else {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
