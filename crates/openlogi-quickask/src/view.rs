@@ -50,13 +50,38 @@ const MODELS: [(&str, &str, &str); 4] = [
     ("haiku", "Haiku", "Perguntas rápidas, resposta veloz"),
 ];
 
+/// What to do about a failure Claude Code reported, when it is a known one.
+fn failure_hint(reason: &str) -> Option<&'static str> {
+    let reason = reason.to_lowercase();
+    if reason.contains("authenticate") || reason.contains("logged in") || reason.contains("login") {
+        Some(
+            "**O login do Claude Code expirou.** Abra um terminal, rode `claude` e digite `/login`. \
+             Depois é só perguntar de novo.",
+        )
+    } else if reason.contains("not found") && reason.contains("claude") {
+        Some(
+            "**Não achei o Claude Code.** Instale com o instalador do OpenLogi ou pelo site do Claude Code.",
+        )
+    } else {
+        None
+    }
+}
+
+/// The corner radius Windows 11 gives a rounded window, so the panel's
+/// corners follow the window's.
+const WINDOW_RADIUS: f32 = if cfg!(target_os = "windows") {
+    8.0
+} else {
+    22.0
+};
+
 /// The frosted-glass palette. The window draws over Windows' acrylic, so
 /// every fill lets some of it through.
 mod glass {
     use gpui::{Hsla, hsla};
 
     pub fn fill() -> Hsla {
-        hsla(240.0 / 360.0, 0.10, 0.12, 0.62)
+        hsla(240.0 / 360.0, 0.10, 0.12, 0.48)
     }
     pub fn border() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.14)
@@ -388,9 +413,22 @@ impl QuickAsk {
                     finished = true;
                 }
                 Ok(ClaudeEvent::Failed(reason)) => {
-                    text.push_str("\n\n> ");
-                    text.push_str(&reason);
-                    text.push('\n');
+                    // Claude Code often reports the same failure first as the
+                    // answer text and then as the run's result.
+                    let shown = self
+                        .turns
+                        .last()
+                        .is_some_and(|turn| turn.text.contains(reason.trim()))
+                        || text.contains(reason.trim());
+                    if !shown {
+                        text.push_str("\n\n> ");
+                        text.push_str(&reason);
+                        text.push('\n');
+                    }
+                    if let Some(hint) = failure_hint(&reason) {
+                        text.push_str("\n\n");
+                        text.push_str(hint);
+                    }
                     finished = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -638,7 +676,7 @@ impl QuickAsk {
                     .text_color(glass::text())
                     .child(
                         Icon::empty()
-                            .path("icons/folder-plus.svg")
+                            .path("action-icons/square-plus.svg")
                             .size(px(13.0))
                             .text_color(glass::text()),
                     )
@@ -848,9 +886,13 @@ impl Render for QuickAsk {
             .size_full()
             .overflow_hidden()
             .bg(glass::fill())
-            .border_1()
-            .border_color(glass::border())
-            .rounded(px(22.0))
+            .rounded(px(WINDOW_RADIUS))
+            // Windows draws the window's own border and rounds its corners
+            // (see `platform::round_corners`); a second border inside it
+            // would show as a frame within the frame.
+            .when(!cfg!(target_os = "windows"), |panel| {
+                panel.border_1().border_color(glass::border())
+            })
             .text_color(glass::text())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -921,4 +963,20 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
         cx.new(|cx| QuickAsk::new(store, mode, window, cx))
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failure_hint;
+
+    #[test]
+    fn an_expired_login_gets_a_way_out_and_other_failures_none() {
+        assert!(
+            failure_hint(
+                "Failed to authenticate: OAuth session expired and could not be refreshed"
+            )
+            .is_some_and(|hint| hint.contains("/login"))
+        );
+        assert_eq!(failure_hint("rate limited, try again"), None);
+    }
 }
