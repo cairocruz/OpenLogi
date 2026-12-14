@@ -414,6 +414,10 @@ pub struct QuickAskConfig {
     /// leaves out is denied.
     #[serde(default = "default_permission")]
     pub permission: String,
+    /// How much the panel darkens what shows through it, in percent; F2 in
+    /// the window steps through 0, 25, 50 and 75.
+    #[serde(default)]
+    pub shade: u8,
     /// The command line a shell command is appended to. The default runs a
     /// login shell inside WSL on Windows and a login shell elsewhere, so the
     /// `claude` command is on `PATH`.
@@ -440,6 +444,7 @@ impl Default for QuickAskConfig {
         Self {
             model: default_model(),
             permission: default_permission(),
+            shade: 0,
             launcher: default_launcher(),
             repos: Vec::new(),
             icon: None,
@@ -587,5 +592,14 @@ mod tests {
         assert!(!chosen.is_default());
         let text = toml::to_string(&chosen).expect("serialize");
         assert!(text.contains("permission = \"read\""));
+    }
+
+    #[test]
+    fn quick_ask_shade_defaults_to_clear_and_is_kept_when_chosen() {
+        let unset: QuickAskConfig = toml::from_str("model = \"haiku\"").expect("deserialize");
+        assert_eq!(unset.shade, 0);
+        let chosen: QuickAskConfig = toml::from_str("shade = 50").expect("deserialize");
+        assert_eq!(chosen.shade, 50);
+        assert!(!chosen.is_default());
     }
 }
