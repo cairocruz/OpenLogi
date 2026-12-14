@@ -15,6 +15,7 @@ use gpui::{
 use gpui_kit::component::{
     Icon, Sizable as _, h_flex,
     input::{Input, InputEvent, InputState},
+    scroll::{Scrollbar, ScrollbarMode},
     text::{TextView, TextViewState},
     v_flex,
 };
@@ -162,6 +163,13 @@ mod glass {
     /// The column titles of the model menu.
     pub fn faint() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.45)
+    }
+    /// The conversation's scrollbar thumb, at rest and under the pointer.
+    pub fn thumb() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.22)
+    }
+    pub fn thumb_hover() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.42)
     }
     /// The strip along the panel's edge the glass window does not reach.
     pub fn rim() -> Hsla {
@@ -815,76 +823,103 @@ impl QuickAsk {
             )
     }
 
-    fn conversation(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn conversation(&self, cx: &mut Context<Self>) -> Div {
         let streaming = self.events.is_some();
         let last = self.turns.len().saturating_sub(1);
-        div()
+        let turns = div()
             .id("conversation")
-            .flex_none()
-            .h(px(CONVERSATION_HEIGHT))
-            .w_full()
+            .size_full()
             .px_5()
             .py_4()
-            .border_t_1()
-            .border_color(glass::divider())
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .gap_4()
-                    .children(self.turns.iter().enumerate().map(|(index, turn)| {
-                        v_flex()
-                            .gap_3()
-                            .child(
-                                h_flex().justify_end().child(
+            .child(v_flex().gap_4().children(self.turns.iter().enumerate().map(
+                |(index, turn)| {
+                    v_flex()
+                        .gap_3()
+                        .child(
+                            h_flex().justify_end().child(
+                                div()
+                                    .max_w(px(WIDTH * 0.72))
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_tl(px(18.0))
+                                    .rounded_tr(px(18.0))
+                                    .rounded_bl(px(18.0))
+                                    .rounded_br(px(6.0))
+                                    .bg(glass::bubble())
+                                    .border_1()
+                                    .border_color(glass::divider())
+                                    .text_sm()
+                                    .text_color(glass::text())
+                                    .child(turn.question.clone()),
+                            ),
+                        )
+                        .child(
+                            h_flex()
+                                .items_start()
+                                .gap_3()
+                                .child(
                                     div()
-                                        .max_w(px(WIDTH * 0.72))
-                                        .px_4()
-                                        .py_2()
-                                        .rounded_tl(px(18.0))
-                                        .rounded_tr(px(18.0))
-                                        .rounded_bl(px(18.0))
-                                        .rounded_br(px(6.0))
-                                        .bg(glass::bubble())
+                                        .flex_none()
+                                        .size(px(AVATAR_SIZE))
+                                        .rounded_full()
+                                        .bg(glass::pill())
                                         .border_1()
                                         .border_color(glass::divider())
-                                        .text_sm()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(self.logo(16.0)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
                                         .text_color(glass::text())
-                                        .child(turn.question.clone()),
+                                        .child(TextView::new(&turn.answer).selectable(true))
+                                        .when_some(turn.denied.clone(), |answer, note| {
+                                            answer.child(denied_line(note))
+                                        })
+                                        .when(index == last && !streaming, |answer| {
+                                            answer.child(Self::answer_actions(cx))
+                                        }),
                                 ),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_start()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .size(px(AVATAR_SIZE))
-                                            .rounded_full()
-                                            .bg(glass::pill())
-                                            .border_1()
-                                            .border_color(glass::divider())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(self.logo(16.0)),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .text_color(glass::text())
-                                            .child(TextView::new(&turn.answer).selectable(true))
-                                            .when_some(turn.denied.clone(), |answer, note| {
-                                                answer.child(denied_line(note))
-                                            })
-                                            .when(index == last && !streaming, |answer| {
-                                                answer.child(Self::answer_actions(cx))
-                                            }),
-                                    ),
-                            )
-                    })),
-            )
+                        )
+                },
+            )));
+        // A thin bar over the text's right edge, in the panel's own colours.
+        let scrollbar = Scrollbar::vertical(&self.scroll)
+            .id("conversation-scrollbar")
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout()
+            .styles(|styles| {
+                styles
+                    .track(|track| track.bg(gpui::transparent_black()))
+                    .track_hover(|track| track.bg(gpui::transparent_black()))
+                    .track_active(|track| track.bg(gpui::transparent_black()))
+                    .thumb(|thumb| thumb.bg(glass::thumb()).width(px(5.0)).radius(px(2.5)))
+                    .thumb_hover(|thumb| {
+                        thumb
+                            .bg(glass::thumb_hover())
+                            .width(px(7.0))
+                            .radius(px(3.5))
+                    })
+                    .thumb_active(|thumb| {
+                        thumb
+                            .bg(glass::thumb_hover())
+                            .width(px(7.0))
+                            .radius(px(3.5))
+                    })
+            });
+        div()
+            .flex_none()
+            .relative()
+            .h(px(CONVERSATION_HEIGHT))
+            .w_full()
+            .border_t_1()
+            .border_color(glass::divider())
+            .child(turns)
+            .child(div().absolute().inset_0().child(scrollbar))
     }
 
     fn answer_actions(cx: &mut Context<Self>) -> Div {
