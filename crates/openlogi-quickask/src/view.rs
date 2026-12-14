@@ -55,6 +55,15 @@ const MODELS: [(&str, &str, &str); 4] = [
     ("haiku", "Haiku", "Perguntas rápidas, resposta veloz"),
 ];
 
+/// How much the panel darkens what shows through it, in percent, step by
+/// step on F2.
+const SHADES: [u8; 4] = [0, 25, 50, 75];
+
+/// The step after `shade`: the next darker one, then clear again.
+fn next_shade(shade: u8) -> u8 {
+    SHADES.into_iter().find(|&step| step > shade).unwrap_or(0)
+}
+
 /// What Claude may do, as the model menu offers it: the permission, its
 /// name, what it allows and its icon.
 const PERMISSIONS: [(Permission, &str, &str, &str); 3] = [
@@ -129,12 +138,22 @@ fn failure_hint(reason: &str) -> Option<&'static str> {
 }
 
 /// The frosted-glass palette. On Windows the panel draws over the glass
-/// window's blur and leaves it clear; elsewhere [`glass::fill`] is the glass.
+/// window's blur; elsewhere the panel's own fill is the glass.
 mod glass {
     use gpui::{Hsla, hsla};
 
-    pub fn fill() -> Hsla {
-        hsla(240.0 / 360.0, 0.10, 0.12, 0.48)
+    /// The panel's fill with `shade` percent of darkening (see
+    /// [`super::SHADES`]). Over the Windows glass the panel is otherwise
+    /// clear; elsewhere it starts from a translucent fill standing in for it.
+    pub fn panel(shade: u8) -> Hsla {
+        let shade = f32::from(shade.min(90)) / 100.0;
+        let base = if super::HAS_GLASS { 0.0 } else { 0.48 };
+        hsla(
+            240.0 / 360.0,
+            0.10,
+            0.12,
+            1.0 - (1.0 - base) * (1.0 - shade),
+        )
     }
     pub fn border() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.14)
@@ -323,6 +342,14 @@ impl QuickAsk {
     fn set_model(&mut self, alias: &'static str, cx: &mut Context<Self>) {
         self.store
             .update(|settings| alias.clone_into(&mut settings.model));
+        cx.notify();
+    }
+
+    /// Darken the panel one step further, or clear it after the darkest (F2),
+    /// and remember it.
+    fn step_shade(&mut self, cx: &mut Context<Self>) {
+        self.store
+            .update(|settings| settings.shade = next_shade(settings.shade));
         cx.notify();
     }
 
@@ -1177,7 +1204,7 @@ impl Render for QuickAsk {
             .rounded(px(PANEL_RADIUS))
             .border_1()
             .border_color(glass::border())
-            .when(!HAS_GLASS, |panel| panel.bg(glass::fill()))
+            .bg(glass::panel(self.store.quick_ask().shade))
             .text_color(glass::text())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -1191,6 +1218,10 @@ impl Render for QuickAsk {
                     }
                     "tab" => {
                         this.toggle_mode(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "f2" => {
+                        this.step_shade(cx);
                         cx.stop_propagation();
                     }
                     "o" if event.keystroke.modifiers.secondary(cx) => {
@@ -1288,7 +1319,18 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Permission, denied_note, failure_hint};
+    use super::{Permission, denied_note, failure_hint, next_shade};
+
+    #[test]
+    fn f2_darkens_step_by_step_then_clears() {
+        assert_eq!(next_shade(0), 25);
+        assert_eq!(next_shade(25), 50);
+        assert_eq!(next_shade(50), 75);
+        assert_eq!(next_shade(75), 0);
+        // A value set by hand moves to the next step, or back to clear.
+        assert_eq!(next_shade(30), 50);
+        assert_eq!(next_shade(200), 0);
+    }
 
     #[test]
     fn a_denied_tool_is_named_with_the_way_forward() {
