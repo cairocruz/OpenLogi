@@ -403,6 +403,10 @@ fn persisted_name(action: Action) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one line per persisted action name, which must stay in one list"
+)]
 fn persisted_action_variant_names_are_stable() {
     let mut actions = Action::catalog();
     actions.extend([
