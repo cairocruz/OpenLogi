@@ -23,7 +23,7 @@ use gpui_kit::component::{
 use openlogi_core::config::QuickAskRepo;
 
 use crate::claude::{self, ClaudeEvent, Permission, Request};
-use crate::platform::{Glass, HAS_GLASS, PANEL_RADIUS, SHADOW_MARGIN};
+use crate::platform::{Glass, GlassKind, PANEL_RADIUS, SHADOW_MARGIN, tint_alpha};
 use crate::store::Store;
 
 /// How often streamed answer text is moved into the window.
@@ -137,23 +137,17 @@ fn failure_hint(reason: &str) -> Option<&'static str> {
     }
 }
 
-/// The frosted-glass palette. On Windows the panel draws over the glass
-/// window's blur; elsewhere the panel's own fill is the glass.
+/// The frosted-glass palette. The panel draws over the glass where there is
+/// one; otherwise its own fill stands in for it.
 mod glass {
     use gpui::{Hsla, hsla};
 
-    /// The panel's fill with `shade` percent of darkening (see
-    /// [`super::SHADES`]). Over the Windows glass the panel is otherwise
-    /// clear; elsewhere it starts from a translucent fill standing in for it.
+    /// The panel's own fill when there is no glass, deepened by `shade`
+    /// percent (see [`super::SHADES`]): translucent, yet opaque enough for
+    /// white text over anything.
     pub fn panel(shade: u8) -> Hsla {
         let shade = f32::from(shade.min(90)) / 100.0;
-        let base = if super::HAS_GLASS { 0.0 } else { 0.48 };
-        hsla(
-            240.0 / 360.0,
-            0.10,
-            0.12,
-            1.0 - (1.0 - base) * (1.0 - shade),
-        )
+        hsla(240.0 / 360.0, 0.10, 0.12, 1.0 - 0.18 * (1.0 - shade))
     }
     pub fn border() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.14)
@@ -191,9 +185,10 @@ mod glass {
     pub fn thumb_hover() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.42)
     }
-    /// The strip along the panel's edge the glass window does not reach.
-    pub fn rim() -> Hsla {
-        hsla(0.0, 0.11, 0.07, 0.25)
+    /// The strip along the panel's edge that a glass window does not reach,
+    /// in the glass's own tint so the two read as one.
+    pub fn rim(shade: u8) -> Hsla {
+        hsla(240.0 / 360.0, 0.11, 0.07, super::tint_alpha(shade))
     }
     /// One ring of the soft shadow `step` pixels outside the panel.
     pub fn shadow(step: u8) -> Hsla {
@@ -277,6 +272,8 @@ impl QuickAsk {
             ];
         input.update(cx, |input, cx| input.focus(window, cx));
         crate::platform::frameless(window, cx);
+        let glass = Glass::new(window);
+        glass.set_shade(store.quick_ask().shade);
         Self {
             store,
             mode,
@@ -293,7 +290,7 @@ impl QuickAsk {
             started: None,
             took: None,
             was_active: false,
-            glass: Glass::new(),
+            glass,
             _subscriptions: subscriptions,
         }
     }
@@ -350,6 +347,7 @@ impl QuickAsk {
     fn step_shade(&mut self, cx: &mut Context<Self>) {
         self.store
             .update(|settings| settings.shade = next_shade(settings.shade));
+        self.glass.set_shade(self.store.quick_ask().shade);
         cx.notify();
     }
 
@@ -1196,6 +1194,8 @@ impl Render for QuickAsk {
         self.glass.follow(window);
         let has_turns = !self.turns.is_empty();
         let bar = self.bar(cx);
+        let glass_kind = self.glass.kind();
+        let shade = self.store.quick_ask().shade;
         let panel = v_flex()
             .id("quick-ask")
             .size_full()
@@ -1204,7 +1204,9 @@ impl Render for QuickAsk {
             .rounded(px(PANEL_RADIUS))
             .border_1()
             .border_color(glass::border())
-            .bg(glass::panel(self.store.quick_ask().shade))
+            .when(glass_kind == GlassKind::Absent, |panel| {
+                panel.bg(glass::panel(shade))
+            })
             .text_color(glass::text())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -1231,15 +1233,15 @@ impl Render for QuickAsk {
                     _ => {}
                 }
             }))
-            // The strip the glass window stops short of (see `platform`).
-            .when(HAS_GLASS, |panel| {
+            // The strip a glass window stops short of (see `platform`).
+            .when(glass_kind == GlassKind::Inset, |panel| {
                 panel.child(
                     div()
                         .absolute()
                         .inset_0()
                         .rounded(px(PANEL_RADIUS - 1.0))
                         .border_4()
-                        .border_color(glass::rim()),
+                        .border_color(glass::rim(shade)),
                 )
             })
             .child(bar)

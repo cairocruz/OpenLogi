@@ -32,6 +32,19 @@ windows-sys = { workspace = true, features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The glass as a composition layer in the bar's window. The version GPUI's
+# Windows backend already builds, so the crate compiles once.
+windows = { version = "0.62", features = [
+    "Foundation",
+    "System",
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+] }
+windows-numerics = "0.3"
 
 [lints]
 workspace = true

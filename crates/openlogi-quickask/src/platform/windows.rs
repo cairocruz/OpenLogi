@@ -1,5 +1,13 @@
-//! The frosted glass under the bar, as a plain system window, and the bar's
-//! own window freed of the system frame.
+//! The bar's frosted glass on Windows, and the bar's own window freed of the
+//! system frame.
+//!
+//! Where Windows lends a Win32 window its host backdrop (Windows 11), the
+//! glass is a composition layer in the bar's window, under the toolkit's
+//! content and cut to the panel's shape ([`backdrop`]). Elsewhere it is a
+//! plain system window under the bar holding a tinted acrylic, kept
+//! [`GLASS_INSET`] inside the panel's edge (see [`super`]).
+
+mod backdrop;
 
 use std::cell::Cell;
 use std::io;
@@ -23,12 +31,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_SYSMENU, WS_THICKFRAME,
 };
 
-use super::{GLASS_INSET, SHADOW_MARGIN};
+use super::{GLASS_INSET, GlassKind, PANEL_RADIUS, SHADOW_MARGIN, tint_alpha};
+use backdrop::{Backdrop, Placement};
 
-/// The tint the acrylic lays over the blur: alpha, then the colour as
-/// `0xBBGGRR`. A quarter-dark: clear enough to show the blur, dark enough
-/// for white text.
-const TINT: u32 = (0x40 << 24) | 0x0014_1010;
+/// The colour the acrylic tints the blur with, as `0xBBGGRR`; the alpha above
+/// it comes from [`tint_alpha`].
+const TINT_COLOUR: u32 = 0x0014_1010;
+const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
@@ -63,9 +72,109 @@ struct CompositionData {
 
 type SetCompositionAttribute = unsafe extern "system" fn(HWND, *mut CompositionData) -> i32;
 
-/// The glass window. A null handle means it could not be made, and the bar
-/// simply shows what is behind it, unblurred.
+/// The bar's frosted glass, in whichever form this Windows gives it.
 pub struct Glass {
+    layer: Layer,
+}
+
+enum Layer {
+    /// Cut to the panel's shape, in the bar's own window.
+    Shaped(Backdrop),
+    /// A window of its own under the bar.
+    Inset(GlassWindow),
+    /// Neither could be made.
+    Absent,
+}
+
+impl Glass {
+    /// The glass for the bar's `window`, which this also readies: no rounded
+    /// corners or border of the system's, since the panel draws its own.
+    pub fn new(window: &gpui::Window) -> Self {
+        let Some(bar) = hwnd_of(window) else {
+            return Self {
+                layer: Layer::Absent,
+            };
+        };
+        set_attribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+        set_attribute(bar, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+        let layer = if let Some(backdrop) = shaped(bar) {
+            Layer::Shaped(backdrop)
+        } else if let Some(glass) = GlassWindow::new() {
+            Layer::Inset(glass)
+        } else {
+            Layer::Absent
+        };
+        Self { layer }
+    }
+
+    /// How the glass meets the panel.
+    pub fn kind(&self) -> GlassKind {
+        match self.layer {
+            Layer::Shaped(_) => GlassKind::Shaped,
+            Layer::Inset(_) => GlassKind::Inset,
+            Layer::Absent => GlassKind::Absent,
+        }
+    }
+
+    /// Keep the glass under the panel as the bar's window moves and resizes.
+    pub fn follow(&self, window: &gpui::Window) {
+        match &self.layer {
+            Layer::Shaped(backdrop) => {
+                let scale = window.scale_factor();
+                let size = window.viewport_size();
+                let placement = Placement {
+                    left: SHADOW_MARGIN * scale,
+                    top: SHADOW_MARGIN * scale,
+                    width: (f32::from(size.width) - 2.0 * SHADOW_MARGIN) * scale,
+                    height: (f32::from(size.height) - 2.0 * SHADOW_MARGIN) * scale,
+                    radius: PANEL_RADIUS * scale,
+                };
+                if let Err(error) = backdrop.place(placement) {
+                    tracing::debug!(%error, "could not place the glass layer");
+                }
+            }
+            Layer::Inset(glass) => glass.follow(window),
+            Layer::Absent => {}
+        }
+    }
+
+    /// Tint the glass for `shade` percent of darkening (see [`tint_alpha`]).
+    pub fn set_shade(&self, shade: u8) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a fraction of 255"
+        )]
+        let alpha = (tint_alpha(shade) * 255.0).round() as u8;
+        match &self.layer {
+            Layer::Shaped(backdrop) => {
+                if let Err(error) = backdrop.set_tint(alpha) {
+                    tracing::debug!(%error, "could not tint the glass layer");
+                }
+            }
+            Layer::Inset(glass) => set_accent(glass.hwnd, alpha),
+            Layer::Absent => {}
+        }
+    }
+}
+
+/// The composition layer, where Windows lets a Win32 window use the host
+/// backdrop: from Windows 11 on, since earlier ones refuse the attribute.
+fn shaped(bar: HWND) -> Option<Backdrop> {
+    if !set_attribute(bar, DWMWA_USE_HOSTBACKDROPBRUSH, 1) {
+        return None;
+    }
+    Backdrop::new(bar)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not lay the glass layer; using a glass window");
+        })
+        .ok()
+}
+
+/// A plain window under the bar holding the acrylic, for a Windows without
+/// the host backdrop. It cannot take the panel's shape, so it stays
+/// [`GLASS_INSET`] inside the panel's edge.
+struct GlassWindow {
     hwnd: HWND,
     /// The bar's window, once it is the glass's owned window.
     bar: Cell<HWND>,
@@ -73,9 +182,9 @@ pub struct Glass {
     placed: Cell<Option<(i32, i32, i32, i32)>>,
 }
 
-impl Glass {
+impl GlassWindow {
     #[expect(unsafe_code, reason = "creating a plain Win32 window")]
-    pub fn new() -> Self {
+    fn new() -> Option<Self> {
         let class = class_name();
         // SAFETY: a null name asks for this process's own module.
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -99,30 +208,26 @@ impl Glass {
         };
         if hwnd.is_null() {
             tracing::warn!("could not create the glass window; the bar shows no blur");
-        } else {
-            set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-            set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-            set_attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-            set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
-            set_accent(hwnd);
-            // SAFETY: `hwnd` is the live window just created.
-            unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            return None;
         }
-        Self {
+        set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        set_attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+        set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
+        // SAFETY: `hwnd` is the live window just created.
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        Some(Self {
             hwnd,
             bar: Cell::new(std::ptr::null_mut()),
             placed: Cell::new(None),
-        }
+        })
     }
 
     /// Keep the glass right under the bar's panel, 5 px inside its edge, and
     /// directly below the bar: another window slipping in between (a
     /// terminal, say) would show through the panel unblurred.
     #[expect(unsafe_code, reason = "positioning Win32 windows")]
-    pub fn follow(&self, window: &gpui::Window) {
-        if self.hwnd.is_null() {
-            return;
-        }
+    fn follow(&self, window: &gpui::Window) {
         let Some(bar) = hwnd_of(window) else {
             return;
         };
@@ -130,10 +235,6 @@ impl Glass {
             // Owned by the glass, the bar always stays above it.
             // SAFETY: both handles are live windows of this thread.
             unsafe { SetWindowLongPtrW(bar, GWLP_HWNDPARENT, self.hwnd as isize) };
-            // The bar draws its own corners and border; Windows' would show
-            // as a frame around the shadow margin.
-            set_attribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
-            set_attribute(bar, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
             self.bar.set(bar);
         }
         let Some((left, top, width, height)) = client_area(bar) else {
@@ -158,12 +259,9 @@ impl Glass {
     }
 }
 
-impl Drop for Glass {
+impl Drop for GlassWindow {
     #[expect(unsafe_code, reason = "destroying the Win32 window")]
     fn drop(&mut self) {
-        if self.hwnd.is_null() {
-            return;
-        }
         let bar = self.bar.get();
         if !bar.is_null() {
             // Destroying an owner destroys its owned windows: let the bar go
@@ -314,7 +412,8 @@ fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
     unsafe_code,
     reason = "DWM window attributes are only reachable through dwmapi"
 )]
-fn set_attribute(hwnd: HWND, attribute: u32, value: u32) {
+/// Set a DWM attribute; whether this Windows took it.
+fn set_attribute(hwnd: HWND, attribute: u32, value: u32) -> bool {
     // SAFETY: `value` outlives this synchronous call and is the DWORD every
     // attribute set here takes.
     let hr =
@@ -322,12 +421,14 @@ fn set_attribute(hwnd: HWND, attribute: u32, value: u32) {
     if hr < 0 {
         tracing::debug!(attribute, "window attribute unsupported (HRESULT {hr:#x})");
     }
+    hr >= 0
 }
 
-/// Lay the tinted acrylic behind `hwnd` through user32's undocumented accent
-/// policy: the only blur whose tint, and so whose transparency, is ours.
+/// Lay the acrylic behind `hwnd`, tinted `alpha` of the way to
+/// [`TINT_COLOUR`], through user32's undocumented accent policy: the only
+/// blur whose tint, and so whose transparency, is ours.
 #[expect(unsafe_code, reason = "calling an undocumented user32 function")]
-fn set_accent(hwnd: HWND) {
+fn set_accent(hwnd: HWND, alpha: u8) {
     let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
     // SAFETY: the module name is NUL-terminated; user32 is always loaded in
     // a process with windows.
@@ -350,7 +451,7 @@ fn set_accent(hwnd: HWND) {
     let mut policy = AccentPolicy {
         state: ACCENT_ACRYLIC,
         flags: ACCENT_TINTED,
-        tint: TINT,
+        tint: (u32::from(alpha) << 24) | TINT_COLOUR,
         animation: 0,
     };
     let mut data = CompositionData {

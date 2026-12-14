@@ -1,16 +1,26 @@
-//! No glass window: the panel's own translucent fill is the glass.
+//! No glass: the panel's own translucent fill stands in for it.
 
 use std::io;
 use std::process::Command;
 
+use super::GlassKind;
 use crate::claude::shell_quote;
 
-/// Stands in for the Windows glass window.
+/// Stands in for the Windows glass: there is none here.
 pub struct Glass;
 
 impl Glass {
-    pub fn new() -> Self {
+    pub fn new(_window: &gpui::Window) -> Self {
         Self
+    }
+
+    /// The panel's own fill stands in for the glass.
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call tells the Windows glass apart"
+    )]
+    pub fn kind(&self) -> GlassKind {
+        GlassKind::Absent
     }
 
     /// Nothing to keep in step with the bar.
@@ -19,6 +29,10 @@ impl Glass {
         reason = "the same call keeps the Windows glass under the bar"
     )]
     pub fn follow(&self, _window: &gpui::Window) {}
+
+    /// Nothing to tint: the panel's fill carries the shade.
+    #[expect(clippy::unused_self, reason = "the same call tints the Windows glass")]
+    pub fn set_shade(&self, _shade: u8) {}
 }
 
 /// The window already has no system frame here.
