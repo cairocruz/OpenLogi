@@ -111,7 +111,7 @@ const REPOSITORY_SYSTEM_PROMPT: &str = "Você está respondendo perguntas sobre 
      forma direta, citando os caminhos dos arquivos relevantes.";
 
 /// Quote `text` for a POSIX shell.
-fn shell_quote(text: &str) -> String {
+pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -182,6 +182,17 @@ pub fn shell_command(request: &Request<'_>) -> String {
         command.push_str(&shell_quote(session));
     }
     command
+}
+
+/// The shell command line that continues `session` in Claude Code itself,
+/// where Claude can ask before doing what needs permission.
+pub fn resume_command(session: &str, model: &str, repository: Option<&str>) -> String {
+    format!(
+        "{} && claude --resume {} --model {}",
+        change_directory(repository),
+        shell_quote(session),
+        shell_quote(model),
+    )
 }
 
 /// Folds stream-json lines into [`ClaudeEvent`]s.
@@ -418,6 +429,18 @@ mod tests {
             assert_eq!(Permission::from_key(permission.key()), permission);
         }
         assert_eq!(Permission::from_key("tudo"), Permission::Auto);
+    }
+
+    #[test]
+    fn a_conversation_continues_in_claude_code_where_it_ran() {
+        assert_eq!(
+            resume_command("s-1", "opus", Some("/srv/my repo")),
+            "cd '/srv/my repo' && claude --resume 's-1' --model 'opus'"
+        );
+        assert_eq!(
+            resume_command("s-1", "haiku", None),
+            "cd ~ && claude --resume 's-1' --model 'haiku'"
+        );
     }
 
     #[test]

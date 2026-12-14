@@ -1,4 +1,4 @@
-//! Window chrome the toolkit leaves to the platform.
+//! Window chrome the toolkit leaves to the platform, and opening a terminal.
 //!
 //! On Windows the bar is two windows. The toolkit's own window is fully
 //! see-through and paints the bar: rounded corners, border and shadow. Under
@@ -25,9 +25,9 @@ pub const HAS_GLASS: bool = cfg!(target_os = "windows");
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::Glass;
+pub use windows::{Glass, open_terminal};
 
 #[cfg(not(target_os = "windows"))]
 mod other;
 #[cfg(not(target_os = "windows"))]
-pub use other::Glass;
+pub use other::{Glass, open_terminal};

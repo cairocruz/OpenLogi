@@ -211,6 +211,9 @@ pub struct QuickAsk {
     permission: Permission,
     /// The conversation the next question continues.
     session: Option<String>,
+    /// The repository the conversation runs in, as the launcher sees it;
+    /// `None` for the home directory.
+    conversation_repository: Option<String>,
     events: Option<Receiver<ClaudeEvent>>,
     status: Option<SharedString>,
     started: Option<Instant>,
@@ -255,6 +258,7 @@ impl QuickAsk {
             scroll: ScrollHandle::new(),
             permission,
             session: None,
+            conversation_repository: None,
             events: None,
             status: None,
             started: None,
@@ -320,6 +324,31 @@ impl QuickAsk {
                 .update(|settings| permission.key().clone_into(&mut settings.permission));
         }
         cx.notify();
+    }
+
+    /// Carry the conversation on in Claude Code itself, in a terminal, where
+    /// Claude can ask before doing what this window's permission leaves out.
+    fn continue_in_claude_code(&mut self, cx: &mut Context<Self>) {
+        if self.events.is_some() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let settings = self.store.quick_ask();
+        let command = claude::resume_command(
+            session,
+            &settings.model,
+            self.conversation_repository.as_deref(),
+        );
+        match crate::platform::open_terminal(&settings.launcher, &command) {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                tracing::warn!(%error, "could not open Claude Code in a terminal");
+                self.status = Some(format!("Não consegui abrir o terminal: {error}").into());
+                cx.notify();
+            }
+        }
     }
 
     /// Let the user pick any folder, ask about it, and keep it as a favorite.
@@ -391,6 +420,7 @@ impl QuickAsk {
             return;
         }
         self.session = None;
+        self.conversation_repository = None;
         self.turns.clear();
         self.status = None;
         self.took = None;
@@ -439,6 +469,7 @@ impl QuickAsk {
                 Some(claude::repository_dir(&repository.path, &settings.launcher))
             }
         };
+        self.conversation_repository.clone_from(&repository);
         let answer = cx.new(|cx| TextViewState::markdown("", cx));
         self.turns.push(Turn {
             question: question.clone().into(),
@@ -881,7 +912,8 @@ impl QuickAsk {
             )
     }
 
-    fn footer(&self) -> Div {
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let resumable = self.session.is_some() && self.events.is_none();
         let left: AnyElement = match (&self.status, self.events.is_some(), self.took) {
             (Some(status), true, _) => h_flex()
                 .gap_2()
@@ -901,7 +933,12 @@ impl QuickAsk {
             .justify_between()
             .text_xs()
             .text_color(glass::muted())
-            .child(left)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(left)
+                    .when(resumable, |left| left.child(Self::continue_button(cx))),
+            )
             .child(
                 h_flex()
                     .gap_3()
@@ -909,6 +946,23 @@ impl QuickAsk {
                     .child(key_hint("Tab", "modo"))
                     .child(key_hint("Esc", "fechar")),
             )
+    }
+
+    /// Opens the conversation in Claude Code (also Ctrl+O).
+    fn continue_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        pill("continue-in-claude-code", false)
+            .gap_1p5()
+            .py_0p5()
+            .text_xs()
+            .text_color(glass::text())
+            .child("Continuar no Claude Code")
+            .child(
+                Icon::empty()
+                    .path("icons/square-arrow-out-up-right.svg")
+                    .size(px(12.0))
+                    .text_color(glass::muted()),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.continue_in_claude_code(cx)))
     }
 }
 
@@ -1102,6 +1156,10 @@ impl Render for QuickAsk {
                         this.toggle_mode(window, cx);
                         cx.stop_propagation();
                     }
+                    "o" if event.keystroke.modifiers.secondary(cx) => {
+                        this.continue_in_claude_code(cx);
+                        cx.stop_propagation();
+                    }
                     _ => {}
                 }
             }))
@@ -1122,7 +1180,7 @@ impl Render for QuickAsk {
                 column.child(self.repo_pills(cx))
             })
             .when(has_turns, |column| {
-                column.child(self.conversation(cx)).child(self.footer())
+                column.child(self.conversation(cx)).child(self.footer(cx))
             });
         div()
             .size_full()

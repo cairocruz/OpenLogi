@@ -1,12 +1,17 @@
 //! The frosted glass under the bar, as a plain system window.
 
 use std::cell::Cell;
+use std::io;
+use std::process::Command;
 use std::sync::OnceLock;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject};
+use windows_sys::Win32::System::Console::{
+    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GWLP_HWNDPARENT, GetWindow,
@@ -177,6 +182,36 @@ impl Drop for Glass {
         // SAFETY: `self.hwnd` is the window this value created.
         unsafe { DestroyWindow(self.hwnd) };
     }
+}
+
+/// Run `command` through `launcher` in a console window of its own (Windows
+/// Terminal, when it is the default terminal).
+#[expect(unsafe_code, reason = "dropping this process's standard handles")]
+pub fn open_terminal(launcher: &[String], command: &str) -> io::Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    /// `CREATE_NEW_CONSOLE`.
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let Some((program, args)) = launcher.split_first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "nenhum launcher em [quick_ask]",
+        ));
+    };
+    // A handle this window inherited (a log file, NUL) would reach the shell
+    // in place of its new console, and Claude Code needs the console. With
+    // none, the new console's own handles are used. The window closes right
+    // after, so it loses nothing.
+    for handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: clearing a standard handle only changes what
+        // `GetStdHandle` answers from now on.
+        unsafe { SetStdHandle(handle, std::ptr::null_mut()) };
+    }
+    Command::new(program)
+        .args(args)
+        .arg(command)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map(drop)
 }
 
 /// The glass window class's name, registering the class on first use.
