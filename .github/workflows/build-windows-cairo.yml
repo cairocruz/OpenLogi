@@ -12,6 +12,8 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     timeout-minutes: 150
+    permissions:
+      contents: write
     env:
       # O .exe não depende do VC++ Redistributable (igual ao build oficial).
       RUSTFLAGS: -C target-feature=+crt-static
@@ -57,3 +59,20 @@ jobs:
           name: OpenLogi-Cairo-windows-x64
           path: stage/
           if-no-files-found: error
+
+      # O instalador baixa sempre deste Release, sem precisar de login.
+      - name: Publicar no Release "cairo-latest"
+        if: github.ref == 'refs/heads/cairo-v2'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive -Path stage\* -DestinationPath OpenLogi-Cairo-windows-x64.zip -Force
+          gh release view cairo-latest -R $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create cairo-latest -R $env:GITHUB_REPOSITORY --prerelease `
+              --title "OpenLogi Cairo (último build)" `
+              --notes "Build automático da branch cairo-v2. Instale com o script em cairo/instalar.ps1." `
+              --target $env:GITHUB_SHA
+          }
+          gh release upload cairo-latest OpenLogi-Cairo-windows-x64.zip -R $env:GITHUB_REPOSITORY --clobber

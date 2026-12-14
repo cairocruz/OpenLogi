@@ -1,0 +1,170 @@
+schema_version = 11
+
+[devices."__DEVICE__".action_ring]
+enabled = true
+haptics = true
+
+[devices."__DEVICE__".action_ring.default.slots]
+Top = { icon = "Sparkles", label = "IA", submenu = [ { action = "QuickAsk", label = "Claude", image = "__LOGOS__/claude.png" }, { action = { SearchSelection = "https://gemini.google.com/app" }, label = "Gemini", image = "__LOGOS__/gemini.png" }, { action = { SearchSelection = "https://chatgpt.com/?q={}" }, label = "ChatGPT", image = "__LOGOS__/chatgpt.png" } ] }
+TopRight    = { action = { CustomShortcut = "Win+Alt+K" }, icon = "Mute", label = "Mudo (chamada)" }
+Right = { action = "NextDesktop", label = "Próx. área de trabalho" }
+BottomRight = { action = { OpenApplication = { path = "msteams:", display_name = "Teams" } }, icon = "User", label = "Abrir Teams" }
+Bottom      = { action = "CaptureRegion", label = "Print de área" }
+BottomLeft  = { action = "PreviousDesktop", label = "Área de trabalho ant." }
+Left        = { action = "MissionControl", icon = "Layers", label = "Visão de tarefas" }
+TopLeft     = { action = { OpenApplication = { path = "wt.exe", display_name = "Terminal" } }, icon = "Terminal", label = "Terminal" }
+
+[devices."__DEVICE__".action_ring.per_app."exe:ms-teams.exe".slots]
+Top         = { action = { CustomShortcut = "Ctrl+Shift+M" }, icon = "Mute",       label = "Mudo" }
+TopRight    = { action = { CustomShortcut = "Ctrl+Shift+O" }, icon = "Camera",     label = "Câmera" }
+Right       = { action = { CustomShortcut = "Ctrl+Shift+E" }, icon = "Monitor",    label = "Compartilhar tela" }
+BottomRight = { action = { CustomShortcut = "Ctrl+Shift+K" }, icon = "User",       label = "Levantar a mão" }
+Bottom      = { action = { CustomShortcut = "Ctrl+Shift+H" }, icon = "Ban",        label = "Sair da chamada" }
+BottomLeft  = { action = { CustomShortcut = "Ctrl+Shift+D" }, icon = "CloseTab",   label = "Recusar chamada" }
+Left        = { action = { CustomShortcut = "Ctrl+Shift+S" }, icon = "Volume",     label = "Atender (áudio)" }
+TopLeft     = { action = { CustomShortcut = "Ctrl+Shift+A" }, icon = "Play",       label = "Atender (vídeo)" }
+
+[devices."__DEVICE__".per_app_bindings."exe:ms-teams.exe"]
+Forward = { HoldShortcut = "Ctrl+Space" }
+
+[devices."__DEVICE__".action_ring.per_app."exe:claude.exe".slots]
+Top         = { icon = "Prompt", label = "Prompts", submenu = [ { action = { InsertPrompt = "explicar-erro" }, label = "Explicar erro" }, { action = { InsertPrompt = "revisar-diff" }, label = "Revisar diff" }, { action = { InsertPrompt = "escrever-testes" }, label = "Escrever testes" }, { action = { InsertPrompt = "planejar" }, label = "Planejar antes" } ] }
+TopRight    = { action = { CustomShortcut = "Ctrl+N" },       icon = "Sparkles",       label = "Nova sessão" }
+Right       = { action = { CustomShortcut = "Ctrl+Tab" },     icon = "NextTab",        label = "Próxima sessão" }
+BottomRight = { action = { CustomShortcut = "Ctrl+Shift+D" }, icon = "GitPullRequest", label = "Ver diff" }
+Bottom      = { action = { CustomShortcut = "Escape" },       icon = "Ban",            label = "Parar resposta" }
+BottomLeft  = { action = { CustomShortcut = "Ctrl+`" },       icon = "Terminal",       label = "Terminal" }
+Left        = { action = { CustomShortcut = "Ctrl+Shift+M" }, icon = "Lock",           label = "Modo (plano/auto)" }
+TopLeft     = { action = { CustomShortcut = "Ctrl+;" },       icon = "Bot",            label = "Chat paralelo" }
+
+[devices."__DEVICE__".action_ring.per_app."exe:cursor.exe".slots]
+Top         = { action = { CustomShortcut = "Alt+Y" },        icon = "Bot",       label = "Claude Code" }
+TopRight    = { action = { CustomShortcut = "Shift+Alt+Y" },  icon = "Sparkles",  label = "Nova conversa" }
+Right       = { action = { CustomShortcut = "Alt+K" },        icon = "Braces",    label = "Mandar seleção" }
+BottomRight = { action = { CustomShortcut = "Ctrl+P" },       icon = "FileCode",  label = "Abrir arquivo" }
+Bottom      = { action = { CustomShortcut = "Ctrl+`" },       icon = "Terminal",  label = "Terminal" }
+BottomLeft = { icon = "Prompt", label = "Prompts", submenu = [ { action = { InsertPrompt = "explicar-erro" }, label = "Explicar erro" }, { action = { InsertPrompt = "revisar-diff" }, label = "Revisar diff" }, { action = { InsertPrompt = "escrever-testes" }, label = "Escrever testes" }, { action = { InsertPrompt = "planejar" }, label = "Planejar antes" } ] }
+Left        = { action = { CustomShortcut = "Ctrl+Shift+G" }, icon = "GitBranch", label = "Git" }
+TopLeft     = { action = { CustomShortcut = "Ctrl+Shift+P" }, icon = "Code",      label = "Comandos" }
+
+[devices."__DEVICE__".per_app_bindings."exe:chrome.exe"]
+ThumbwheelScrollUp = "PrevTab"
+ThumbwheelScrollDown = "NextTab"
+
+[devices."__DEVICE__".per_app_bindings."exe:msedge.exe"]
+ThumbwheelScrollUp = "PrevTab"
+ThumbwheelScrollDown = "NextTab"
+
+[[prompts]]
+id = "explicar-erro"
+title = "Explicar erro"
+context = "Código"
+text = "Explique a causa deste erro e proponha a correção mínima, apontando o arquivo e a linha:\n\n{selection}"
+favorite = true
+
+[[prompts]]
+id = "refatorar"
+title = "Refatorar"
+context = "Código"
+text = "Refatore o código selecionado para ficar mais simples e legível, sem mudar o comportamento. Mostre o diff e explique cada mudança em uma linha.\n\n{selection}"
+
+[[prompts]]
+id = "achar-bugs"
+title = "Achar bugs"
+context = "Código"
+text = "Procure bugs, casos de borda e condições de corrida neste código. Liste cada problema com o motivo e a correção sugerida, do mais grave ao menos grave.\n\n{selection}"
+
+[[prompts]]
+id = "planejar"
+title = "Planejar antes"
+context = "Planejamento"
+text = "Antes de escrever código, leia os arquivos relevantes e proponha um plano em passos curtos, com os arquivos que vai mudar e os riscos. Espere minha aprovação antes de implementar."
+favorite = true
+
+[[prompts]]
+id = "revisar-diff"
+title = "Revisar diff"
+context = "Revisão"
+text = "Revise as mudanças ainda não commitadas (git diff). Aponte problemas de correção, segurança, performance e legibilidade, do mais grave ao menos grave, e diga o que falta testar."
+favorite = true
+
+[[prompts]]
+id = "checar-pedido"
+title = "Cobre o pedido?"
+context = "Revisão"
+text = "Compare as mudanças atuais com o pedido original. Diga o que foi atendido, o que faltou e o que foi feito a mais sem ter sido pedido."
+
+[[prompts]]
+id = "escrever-testes"
+title = "Escrever testes"
+context = "Testes"
+text = "Escreva testes para o código selecionado cobrindo o caminho feliz, casos de borda e erros, seguindo o padrão de testes que o projeto já usa.\n\n{selection}"
+favorite = true
+
+[[prompts]]
+id = "corrigir-testes"
+title = "Rodar e corrigir testes"
+context = "Testes"
+text = "Rode a suíte de testes. Para cada falha, encontre a causa raiz e corrija o código (não o teste, a menos que o teste esteja errado). Repita até passar e resuma o que mudou."
+
+[[prompts]]
+id = "mensagem-commit"
+title = "Mensagem de commit"
+context = "Git"
+text = "Escreva uma mensagem de commit no padrão Conventional Commits para as mudanças staged: título no imperativo com até 72 caracteres e um corpo curto explicando o porquê."
+
+[[prompts]]
+id = "descricao-pr"
+title = "Descrição de PR"
+context = "Git"
+text = "Escreva a descrição de um pull request para esta branch com três seções: o que muda, por que muda e como testar."
+
+[[prompts]]
+id = "documentar"
+title = "Documentar"
+context = "Docs"
+text = "Documente o código selecionado: o que faz, parâmetros, retorno, erros possíveis e um exemplo de uso, no estilo de documentação que o projeto já usa.\n\n{selection}"
+
+[[prompts]]
+id = "atualizar-readme"
+title = "Atualizar README"
+context = "Docs"
+text = "Atualize o README com o que mudou neste trabalho: instalação, configuração e uso. Mantenha o tom e a estrutura atuais."
+
+[[prompts]]
+id = "revisar-sql"
+title = "Revisar SQL"
+context = "Dados"
+text = "Revise esta query: correção dos joins e filtros, duplicação de linhas, tratamento de nulos e performance (índices, filtros cedo). Proponha a versão corrigida.\n\n{selection}"
+
+[[prompts]]
+id = "explicar-pandas"
+title = "Explicar transformação"
+context = "Dados"
+text = "Explique passo a passo o que esta transformação de dados faz, qual é o formato de entrada e de saída, e onde ela pode perder ou duplicar linhas.\n\n{selection}"
+
+[[prompts]]
+id = "qualidade-dados"
+title = "Validar dados"
+context = "Dados"
+text = "Sugira validações de qualidade para este conjunto de dados: tipos, nulos, faixas válidas, unicidade de chaves e consistência entre colunas, com o código para checar cada uma.\n\n{selection}"
+
+[[prompts]]
+id = "virar-issue"
+title = "Virar issue"
+context = "Escrita"
+text = "Transforme este texto em uma issue clara: título, contexto, problema, critério de aceite em lista e dúvidas em aberto.\n\n{selection}"
+
+[[prompts]]
+id = "traduzir"
+title = "Traduzir PT ↔ EN"
+context = "Escrita"
+text = "Traduza o texto abaixo entre português e inglês (o que não for o idioma original), mantendo o tom técnico e os termos de código sem tradução.\n\n{selection}"
+
+[quick_ask]
+model = "opus"
+icon = "__LOGOS__/claude.png"
+launcher = ["C:\\Program Files\\Git\\bin\\bash.exe", "-lc"]
+repos = [
+  { name = "Projetos", path = "~/projetos" },
+]
