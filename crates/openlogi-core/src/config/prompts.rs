@@ -408,6 +408,12 @@ pub struct QuickAskConfig {
     /// The Claude Code model alias or name passed to `claude --model`.
     #[serde(default = "default_model")]
     pub model: String,
+    /// What Claude may do in the window without asking: `read` (read files
+    /// and search the web), `auto` (whatever Claude Code's safety checks let
+    /// through) or `all` (anything). The window cannot ask, so whatever this
+    /// leaves out is denied.
+    #[serde(default = "default_permission")]
+    pub permission: String,
     /// The command line a shell command is appended to. The default runs a
     /// login shell inside WSL on Windows and a login shell elsewhere, so the
     /// `claude` command is on `PATH`.
@@ -433,6 +439,7 @@ impl Default for QuickAskConfig {
     fn default() -> Self {
         Self {
             model: default_model(),
+            permission: default_permission(),
             launcher: default_launcher(),
             repos: Vec::new(),
             icon: None,
@@ -442,6 +449,10 @@ impl Default for QuickAskConfig {
 
 fn default_model() -> String {
     "opus".to_owned()
+}
+
+fn default_permission() -> String {
+    "auto".to_owned()
 }
 
 fn default_launcher() -> Vec<String> {
@@ -565,5 +576,16 @@ mod tests {
         let text = toml::to_string(&doc).expect("serialize");
         let back: Doc = toml::from_str(&text).expect("deserialize");
         assert_eq!(back.prompts, doc.prompts);
+    }
+
+    #[test]
+    fn quick_ask_permission_defaults_to_auto_and_is_kept_when_chosen() {
+        let unset: QuickAskConfig = toml::from_str("model = \"haiku\"").expect("deserialize");
+        assert_eq!(unset.permission, "auto");
+        let chosen: QuickAskConfig = toml::from_str("permission = \"read\"").expect("deserialize");
+        assert_eq!(chosen.permission, "read");
+        assert!(!chosen.is_default());
+        let text = toml::to_string(&chosen).expect("serialize");
+        assert!(text.contains("permission = \"read\""));
     }
 }
