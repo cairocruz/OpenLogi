@@ -21,6 +21,7 @@ use gpui_kit::component::{
 use openlogi_core::config::QuickAskRepo;
 
 use crate::claude::{self, ClaudeEvent, Request};
+use crate::platform::{Glass, HAS_GLASS, PANEL_RADIUS, SHADOW_MARGIN};
 use crate::store::Store;
 
 /// How often streamed answer text is moved into the window.
@@ -67,16 +68,8 @@ fn failure_hint(reason: &str) -> Option<&'static str> {
     }
 }
 
-/// The corner radius Windows 11 gives a rounded window, so the panel's
-/// corners follow the window's.
-const WINDOW_RADIUS: f32 = if cfg!(target_os = "windows") {
-    8.0
-} else {
-    22.0
-};
-
-/// The frosted-glass palette. The window draws over Windows' acrylic, so
-/// every fill lets some of it through.
+/// The frosted-glass palette. On Windows the panel draws over the glass
+/// window's blur and leaves it clear; elsewhere [`glass::fill`] is the glass.
 mod glass {
     use gpui::{Hsla, hsla};
 
@@ -104,7 +97,21 @@ mod glass {
     pub fn bubble() -> Hsla {
         hsla(0.0, 0.0, 1.0, 0.12)
     }
+    /// The strip along the panel's edge the glass window does not reach.
+    pub fn rim() -> Hsla {
+        hsla(0.0, 0.11, 0.07, 0.25)
+    }
+    /// One ring of the soft shadow `step` pixels outside the panel.
+    pub fn shadow(step: u8) -> Hsla {
+        let fade = 1.0 - f32::from(step) / f32::from(super::SHADOW_RINGS + 1);
+        hsla(0.0, 0.0, 0.0, 0.16 * fade * fade)
+    }
 }
+
+/// How many one-pixel rings draw the panel's shadow. A box shadow would also
+/// darken the clear panel above the glass, so the shadow is drawn outside
+/// the panel only.
+const SHADOW_RINGS: u8 = 12;
 
 /// What the window answers about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +146,8 @@ pub struct QuickAsk {
     took: Option<Duration>,
     /// The window has been focused once; losing focus after that closes it.
     was_active: bool,
+    /// The frosted glass under the panel (Windows).
+    glass: Glass,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -157,6 +166,7 @@ impl QuickAsk {
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
                         this.was_active = true;
+                        this.glass.follow(window);
                     } else if this.was_active && this.events.is_none() {
                         cx.quit();
                     }
@@ -177,6 +187,7 @@ impl QuickAsk {
             started: None,
             took: None,
             was_active: false,
+            glass: Glass::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -471,7 +482,9 @@ impl QuickAsk {
     }
 
     fn fit_window(&self, window: &mut Window) {
-        window.resize(gpui::size(px(WIDTH), self.height()));
+        let margin = px(2.0 * SHADOW_MARGIN);
+        window.resize(gpui::size(px(WIDTH) + margin, self.height() + margin));
+        self.glass.follow(window);
     }
 
     fn model_name(&self) -> SharedString {
@@ -878,21 +891,19 @@ fn thinking_dots() -> Div {
 }
 
 impl Render for QuickAsk {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.glass.follow(window);
         let has_turns = !self.turns.is_empty();
         let bar = self.bar(cx);
-        v_flex()
+        let panel = v_flex()
             .id("quick-ask")
             .size_full()
+            .relative()
             .overflow_hidden()
-            .bg(glass::fill())
-            .rounded(px(WINDOW_RADIUS))
-            // Windows draws the window's own border and rounds its corners
-            // (see `platform::dress`); a second border inside it
-            // would show as a frame within the frame.
-            .when(!cfg!(target_os = "windows"), |panel| {
-                panel.border_1().border_color(glass::border())
-            })
+            .rounded(px(PANEL_RADIUS))
+            .border_1()
+            .border_color(glass::border())
+            .when(!HAS_GLASS, |panel| panel.bg(glass::fill()))
             .text_color(glass::text())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -911,6 +922,17 @@ impl Render for QuickAsk {
                     _ => {}
                 }
             }))
+            // The strip the glass window stops short of (see `platform`).
+            .when(HAS_GLASS, |panel| {
+                panel.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(PANEL_RADIUS - 1.0))
+                        .border_4()
+                        .border_color(glass::rim()),
+                )
+            })
             .child(bar)
             .when(self.model_menu, |column| column.child(self.model_menu(cx)))
             .when(self.mode == Mode::Repository, |column| {
@@ -918,7 +940,25 @@ impl Render for QuickAsk {
             })
             .when(has_turns, |column| {
                 column.child(self.conversation(cx)).child(self.footer())
-            })
+            });
+        div()
+            .size_full()
+            .relative()
+            .p(px(SHADOW_MARGIN))
+            .children((1..=SHADOW_RINGS).map(|step| {
+                let reach = f32::from(step);
+                // A little lower than wide, as light from above would cast.
+                div()
+                    .absolute()
+                    .left(px(SHADOW_MARGIN - reach))
+                    .right(px(SHADOW_MARGIN - reach))
+                    .top(px(SHADOW_MARGIN - reach + 2.0))
+                    .bottom(px(SHADOW_MARGIN - reach - 2.0))
+                    .rounded(px(PANEL_RADIUS + reach))
+                    .border_1()
+                    .border_color(glass::shadow(step))
+            }))
+            .child(panel)
     }
 }
 
@@ -929,7 +969,10 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
     } else {
         BAR_HEIGHT
     };
-    let size = gpui::size(px(WIDTH), px(height));
+    let size = gpui::size(
+        px(WIDTH + 2.0 * SHADOW_MARGIN),
+        px(height + 2.0 * SHADOW_MARGIN),
+    );
     let bounds = cx.primary_display().map_or_else(
         || gpui::Bounds::centered(None, size, cx),
         |display| {
@@ -937,7 +980,7 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
             gpui::Bounds::new(
                 gpui::point(
                     screen.origin.x + (screen.size.width - size.width) / 2.0,
-                    screen.origin.y + screen.size.height / 5.0,
+                    screen.origin.y + screen.size.height / 5.0 - px(SHADOW_MARGIN),
                 ),
                 size,
             )
@@ -950,11 +993,12 @@ pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
         show: true,
         is_resizable: false,
         is_minimizable: false,
-        window_background: crate::platform::BACKGROUND,
+        // See-through: the panel draws its own corners and shadow, and on
+        // Windows the glass window shows through it.
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
         ..gpui::WindowOptions::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        crate::platform::dress(window);
         cx.new(|cx| QuickAsk::new(store, mode, window, cx))
     })?;
     Ok(())
