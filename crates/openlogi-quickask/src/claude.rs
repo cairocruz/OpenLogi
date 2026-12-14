@@ -48,6 +48,36 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// `path` as the shell that `launcher` starts can `cd` into it.
+///
+/// A folder picked in Windows arrives as a Windows path. WSL reaches a drive
+/// under `/mnt/<letter>` and its own files without the `\\wsl.localhost\<distro>`
+/// share prefix; Git Bash and the other shells take `C:/…` as it is.
+pub fn repository_dir(path: &str, launcher: &[String]) -> String {
+    let wsl = launcher.first().is_some_and(|program| {
+        program.to_ascii_lowercase().ends_with("wsl.exe") || program == "wsl"
+    });
+    if !wsl {
+        return path.replace('\\', "/");
+    }
+    let unix = path.replace('\\', "/");
+    for share in ["//wsl.localhost/", "//wsl$/"] {
+        if let Some(rest) = unix.strip_prefix(share) {
+            return match rest.split_once('/') {
+                Some((_distro, inside)) => format!("/{inside}"),
+                None => "/".to_owned(),
+            };
+        }
+    }
+    let bytes = unix.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        let drive = char::from(bytes[0]).to_ascii_lowercase();
+        let rest = unix[2..].trim_start_matches('/');
+        return format!("/mnt/{drive}/{rest}");
+    }
+    unix
+}
+
 /// `path` quoted for the shell, keeping a leading `~/` outside the quotes so
 /// the shell still expands it to the home directory.
 fn shell_directory(path: &str) -> String {
@@ -261,6 +291,26 @@ mod tests {
                 resume: None,
             })
             .starts_with("cd ~ && ")
+        );
+    }
+
+    #[test]
+    fn picked_folders_reach_each_shell() {
+        let wsl = vec!["wsl.exe".to_owned(), "-e".to_owned()];
+        let bash = vec!["C:\\Program Files\\Git\\bin\\bash.exe".to_owned()];
+        assert_eq!(
+            repository_dir(r"C:\Users\cairo\feedoo", &wsl),
+            "/mnt/c/Users/cairo/feedoo"
+        );
+        assert_eq!(
+            repository_dir(r"\\wsl.localhost\Ubuntu-20.04\home\cairocruz\repo", &wsl),
+            "/home/cairocruz/repo"
+        );
+        assert_eq!(repository_dir(r"\\wsl$\Ubuntu\srv", &wsl), "/srv");
+        assert_eq!(repository_dir("~/projetos", &wsl), "~/projetos");
+        assert_eq!(
+            repository_dir(r"C:\Users\cairo\feedoo", &bash),
+            "C:/Users/cairo/feedoo"
         );
     }
 

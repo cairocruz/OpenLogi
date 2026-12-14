@@ -14,9 +14,9 @@
 )]
 
 mod claude;
+mod platform;
+mod store;
 mod view;
-
-use openlogi_core::config::{ConfigFile, QuickAskConfig};
 
 use view::Mode;
 
@@ -26,13 +26,7 @@ fn main() {
     } else {
         Mode::Question
     };
-    let config = match ConfigFile::load_or_default() {
-        Ok((config, _)) => config.quick_ask,
-        Err(error) => {
-            tracing::warn!(%error, "could not read config.toml; using the default quick-ask settings");
-            QuickAskConfig::default()
-        }
-    };
+    let store = store::Store::load();
 
     let app = gpui_kit::application().with_assets(Assets);
     app.run(move |cx| {
@@ -44,7 +38,7 @@ fn main() {
             }
         })
         .detach();
-        if let Err(error) = view::open(config, mode, cx) {
+        if let Err(error) = view::open(store, mode, cx) {
             tracing::error!(%error, "could not open the quick-ask window");
             cx.quit();
         }

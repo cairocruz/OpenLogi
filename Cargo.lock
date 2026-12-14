@@ -6448,8 +6448,10 @@ dependencies = [
  "gpui-pre",
  "openlogi-core",
  "openlogi-ui",
+ "raw-window-handle",
  "serde_json",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

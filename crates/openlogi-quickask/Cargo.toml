@@ -22,5 +22,9 @@ gpui-kit = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
 [lints]
 workspace = true

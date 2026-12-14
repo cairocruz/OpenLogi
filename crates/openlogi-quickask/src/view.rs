@@ -1,104 +1,163 @@
-//! The quick-ask window: a prompt at the top and the answer streaming in
-//! below it, in question or repository mode.
+//! The quick-ask window: a frosted bar near the top of the screen that grows
+//! downward into a conversation once the first answer arrives.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem,
+    Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla, img,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, h_flex,
+    Icon, Sizable as _, h_flex,
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewState},
     v_flex,
 };
-use openlogi_core::config::QuickAskConfig;
+use openlogi_core::config::QuickAskRepo;
 
 use crate::claude::{self, ClaudeEvent, Request};
+use crate::store::Store;
 
 /// How often streamed answer text is moved into the window.
 const STREAM_POLL: Duration = Duration::from_millis(40);
 /// The bar's width, and the window's.
 const WIDTH: f32 = 680.0;
-/// The bar alone, which is all the window shows until the first answer.
-const BAR_HEIGHT: f32 = 58.0;
-/// The row of repository chips under the bar in repository mode.
-const CHIPS_HEIGHT: f32 = 40.0;
-/// The window once a conversation is showing.
-const EXPANDED_HEIGHT: f32 = 460.0;
+/// The bar alone, which is all the window shows until it is needed.
+const BAR_HEIGHT: f32 = 62.0;
+/// The row of repository pills under the bar in repository mode.
+const CHIPS_HEIGHT: f32 = 46.0;
+/// One row of the model menu.
+const MODEL_ROW_HEIGHT: f32 = 52.0;
+/// The conversation area once a question has been asked.
+const CONVERSATION_HEIGHT: f32 = 360.0;
+/// The keys and status line under the conversation.
+const FOOTER_HEIGHT: f32 = 40.0;
 /// The bar's leading picture or icon.
-const ICON_SIZE: f32 = 20.0;
-/// Where text below the bar starts, in line with the prompt after the icon.
-const INDENT: f32 = 16.0 + ICON_SIZE + 12.0;
+const ICON_SIZE: f32 = 22.0;
+/// The answer's picture beside each reply.
+const AVATAR_SIZE: f32 = 28.0;
+
+/// The Claude Code models offered, by alias, with what each is for.
+const MODELS: [(&str, &str, &str); 4] = [
+    ("fable", "Fable", "Para as tarefas mais difíceis"),
+    ("opus", "Opus", "Padrão: código e trabalho complexo"),
+    ("sonnet", "Sonnet", "Tarefas leves e bem definidas"),
+    ("haiku", "Haiku", "Perguntas rápidas, resposta veloz"),
+];
+
+/// The frosted-glass palette. The window draws over Windows' acrylic, so
+/// every fill lets some of it through.
+mod glass {
+    use gpui::{Hsla, hsla};
+
+    pub fn fill() -> Hsla {
+        hsla(240.0 / 360.0, 0.10, 0.12, 0.62)
+    }
+    pub fn border() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.14)
+    }
+    pub fn divider() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    }
+    pub fn text() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.95)
+    }
+    pub fn muted() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.55)
+    }
+    pub fn pill() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    }
+    pub fn pill_on() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.18)
+    }
+    pub fn bubble() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.12)
+    }
+}
 
 /// What the window answers about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// A quick question, answered from general knowledge.
     Question,
-    /// A question about the code of a configured repository.
+    /// A question about the code of a chosen repository.
     Repository,
 }
 
+/// One question and the answer streamed for it.
+struct Turn {
+    question: SharedString,
+    answer: Entity<TextViewState>,
+    /// The answer as plain text, for Copy.
+    text: String,
+}
+
 pub struct QuickAsk {
-    config: QuickAskConfig,
+    store: Store,
     mode: Mode,
     repository: usize,
+    model_menu: bool,
     input: Entity<InputState>,
-    answer: Entity<TextViewState>,
+    turns: Vec<Turn>,
     scroll: ScrollHandle,
-    /// The conversation the next question continues, per mode and repository.
+    /// The conversation the next question continues.
     session: Option<String>,
     events: Option<Receiver<ClaudeEvent>>,
     status: Option<SharedString>,
-    has_answer: bool,
+    started: Option<Instant>,
+    took: Option<Duration>,
     /// The window has been focused once; losing focus after that closes it.
     was_active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl QuickAsk {
-    pub fn new(
-        config: QuickAskConfig,
-        mode: Mode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(store: Store, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder(mode)));
-        let answer = cx.new(|cx| TextViewState::markdown("", cx));
-        let subscriptions = vec![
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.submit(window, cx);
-                }
-            }),
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    this.was_active = true;
-                } else if this.was_active && this.events.is_none() {
-                    cx.quit();
-                }
-            }),
-        ];
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } => this.submit(window, cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }
+                }),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_window_active() {
+                        this.was_active = true;
+                    } else if this.was_active && this.events.is_none() {
+                        cx.quit();
+                    }
+                }),
+            ];
         input.update(cx, |input, cx| input.focus(window, cx));
         Self {
-            config,
+            store,
             mode,
             repository: 0,
+            model_menu: false,
             input,
-            answer,
+            turns: Vec::new(),
             scroll: ScrollHandle::new(),
             session: None,
             events: None,
             status: None,
-            has_answer: false,
+            started: None,
+            took: None,
             was_active: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn repos(&self) -> &[QuickAskRepo] {
+        &self.store.quick_ask().repos
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -106,7 +165,7 @@ impl QuickAsk {
             return;
         }
         self.mode = mode;
-        self.reset_conversation(cx);
+        self.reset_conversation();
         self.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder(mode), window, cx);
         });
@@ -114,61 +173,177 @@ impl QuickAsk {
         cx.notify();
     }
 
+    fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.mode {
+            Mode::Question => Mode::Repository,
+            Mode::Repository => Mode::Question,
+        };
+        self.set_mode(next, window, cx);
+    }
+
     fn set_repository(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.repository != index {
             self.repository = index;
-            self.reset_conversation(cx);
+            self.reset_conversation();
             cx.notify();
         }
     }
 
-    fn reset_conversation(&mut self, cx: &mut Context<Self>) {
-        self.session = None;
-        self.has_answer = false;
-        self.status = None;
-        self.answer.update(cx, |answer, cx| answer.set_text("", cx));
+    fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_menu = !self.model_menu;
+        self.fit_window(window);
+        cx.notify();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Switch the model the next question goes to, and remember it. The
+    /// conversation carries on.
+    fn set_model(&mut self, alias: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.store
+            .update(|settings| alias.clone_into(&mut settings.model));
+        self.model_menu = false;
+        self.fit_window(window);
+        cx.notify();
+    }
+
+    /// Let the user pick any folder, ask about it, and keep it as a favorite.
+    fn pick_folder(window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Escolher repositório".into()),
+        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.add_repository(&path, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn add_repository(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path_text = path.to_string_lossy().into_owned();
+        if let Some(index) = self.repos().iter().position(|repo| repo.path == path_text) {
+            self.set_repository(index, cx);
+            return;
+        }
+        let name = path.file_name().map_or_else(
+            || path_text.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let repo = QuickAskRepo {
+            name,
+            path: path_text,
+        };
+        self.store
+            .update(|settings| settings.repos.push(repo.clone()));
+        self.repository = self.repos().len().saturating_sub(1);
+        self.reset_conversation();
+        self.fit_window(window);
+        cx.notify();
+    }
+
+    fn remove_repository(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.repos().get(index).map(|repo| repo.path.clone()) else {
+            return;
+        };
+        self.store
+            .update(|settings| settings.repos.retain(|repo| repo.path != path));
+        if self.repository >= self.repos().len() {
+            self.repository = self.repos().len().saturating_sub(1);
+        }
+        self.reset_conversation();
+        self.fit_window(window);
+        cx.notify();
+    }
+
+    fn reset_conversation(&mut self) {
         if self.events.is_some() {
             return;
         }
+        self.session = None;
+        self.turns.clear();
+        self.status = None;
+        self.took = None;
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = self.input.read(cx).value().trim().to_owned();
         if question.is_empty() {
             return;
         }
+        if self.ask(question, window, cx) {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    /// Ask the last question again, in the same conversation.
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(question) = self.turns.last().map(|turn| turn.question.to_string()) {
+            self.ask(question, window, cx);
+        }
+    }
+
+    fn copy_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(turn) = self.turns.last() {
+            cx.write_to_clipboard(ClipboardItem::new_string(turn.text.clone()));
+            self.status = Some("Resposta copiada".into());
+            cx.notify();
+        }
+    }
+
+    /// Start answering `question`. Answers whether it started.
+    fn ask(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.events.is_some() {
+            return false;
+        }
+        let settings = self.store.quick_ask().clone();
         let repository = match self.mode {
             Mode::Question => None,
             Mode::Repository => {
-                let Some(repository) = self.config.repos.get(self.repository) else {
-                    self.status = Some("Nenhum repositório configurado.".into());
+                let Some(repository) = settings.repos.get(self.repository) else {
+                    self.status = Some("Escolha um repositório primeiro.".into());
                     cx.notify();
-                    return;
+                    return false;
                 };
-                Some(repository.path.clone())
+                Some(claude::repository_dir(&repository.path, &settings.launcher))
             }
         };
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        let heading = if self.has_answer { "\n\n---\n\n" } else { "" };
-        let echo = format!("{heading}**Você:** {question}\n\n");
-        self.answer
-            .update(cx, |answer, cx| answer.push_str(&echo, cx));
-        self.has_answer = true;
+        let answer = cx.new(|cx| TextViewState::markdown("", cx));
+        self.turns.push(Turn {
+            question: question.clone().into(),
+            answer,
+            text: String::new(),
+        });
+        self.model_menu = false;
         self.fit_window(window);
-        self.status = Some("Pensando…".into());
+        self.status = Some("Pensando".into());
+        self.started = Some(Instant::now());
+        self.took = None;
+        self.scroll.scroll_to_bottom();
 
         let (sender, receiver) = mpsc::channel();
         self.events = Some(receiver);
-        let launcher = self.config.launcher.clone();
-        let model = self.config.model.clone();
         let resume = self.session.clone();
         std::thread::spawn(move || {
             claude::run(
-                &launcher,
+                &settings.launcher,
                 &Request {
                     prompt: &question,
-                    model: &model,
+                    model: &settings.model,
                     repository: repository.as_deref(),
                     resume: resume.as_deref(),
                 },
@@ -188,6 +363,7 @@ impl QuickAsk {
         })
         .detach();
         cx.notify();
+        true
     }
 
     /// Move the answer received so far into the window. Answers whether the
@@ -202,154 +378,397 @@ impl QuickAsk {
             match events.try_recv() {
                 Ok(ClaudeEvent::Text(chunk)) => {
                     text.push_str(&chunk);
-                    self.status = Some("Respondendo…".into());
+                    self.status = Some("Respondendo".into());
                 }
                 Ok(ClaudeEvent::Tool(tool)) => {
-                    self.status = Some(format!("Consultando o código ({tool})…").into());
+                    self.status = Some(format!("Consultando o código ({tool})").into());
                 }
                 Ok(ClaudeEvent::Done { session }) => {
                     self.session = session;
-                    self.status = None;
                     finished = true;
                 }
                 Ok(ClaudeEvent::Failed(reason)) => {
-                    text.push_str("\n\n> ⚠️ ");
+                    text.push_str("\n\n> ");
                     text.push_str(&reason);
                     text.push('\n');
-                    self.status = None;
                     finished = true;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     finished = true;
-                    self.status = None;
                     break;
                 }
             }
         }
-        if !text.is_empty() {
-            self.answer
+        if !text.is_empty()
+            && let Some(turn) = self.turns.last_mut()
+        {
+            turn.text.push_str(&text);
+            turn.answer
                 .update(cx, |answer, cx| answer.push_str(&text, cx));
             self.scroll.scroll_to_bottom();
         }
         if finished {
             self.events = None;
+            self.status = None;
+            self.took = self.started.take().map(|started| started.elapsed());
         }
         cx.notify();
         !finished
     }
 
-    fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self.mode {
-            Mode::Question => Mode::Repository,
-            Mode::Repository => Mode::Question,
-        };
-        self.set_mode(next, window, cx);
-    }
-
-    /// The window's height for what it shows now: the bar alone, the bar
-    /// with the repository chips, or the whole conversation.
+    /// The window's height for what it shows now.
     fn height(&self) -> Pixels {
-        if self.has_answer {
-            px(EXPANDED_HEIGHT)
-        } else if self.mode == Mode::Repository {
-            px(BAR_HEIGHT + CHIPS_HEIGHT)
-        } else {
-            px(BAR_HEIGHT)
+        let mut height = BAR_HEIGHT;
+        if self.model_menu {
+            height += MODEL_ROW_HEIGHT * 4.0 + 12.0;
         }
+        if self.mode == Mode::Repository {
+            height += CHIPS_HEIGHT;
+        }
+        if !self.turns.is_empty() {
+            height += CONVERSATION_HEIGHT + FOOTER_HEIGHT;
+        }
+        px(height)
     }
 
     fn fit_window(&self, window: &mut Window) {
         window.resize(gpui::size(px(WIDTH), self.height()));
     }
 
-    fn mode_chip(
-        &self,
-        accent: Hsla,
-        muted: Hsla,
-        border: Hsla,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let label = match self.mode {
-            Mode::Question => "Rápida · Tab",
-            Mode::Repository => "Repo · Tab",
-        };
-        div()
-            .id("mode-chip")
-            .flex_none()
-            .px_2p5()
-            .py_0p5()
-            .rounded_full()
-            .text_xs()
-            .border_1()
-            .map(|chip| match self.mode {
-                Mode::Question => chip.border_color(border).text_color(muted),
-                Mode::Repository => chip.border_color(accent).text_color(accent),
-            })
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_mode(window, cx)))
-            .child(label)
-    }
-
-    fn repo_chips(&self, accent: Hsla, muted: Hsla, border: Hsla, cx: &mut Context<Self>) -> Div {
-        let chips: Vec<_> = self
-            .config
-            .repos
+    fn model_name(&self) -> SharedString {
+        let model = &self.store.quick_ask().model;
+        MODELS
             .iter()
-            .enumerate()
-            .map(|(index, repository)| {
-                let selected = index == self.repository;
-                div()
-                    .id(("repo", index))
-                    .px_2p5()
-                    .py_0p5()
-                    .rounded_full()
-                    .text_xs()
-                    .border_1()
-                    .cursor_pointer()
-                    .map(|chip| {
-                        if selected {
-                            chip.border_color(accent).text_color(accent)
-                        } else {
-                            chip.border_color(border).text_color(muted)
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_repository(index, cx)))
-                    .child(SharedString::from(repository.name.clone()))
-            })
-            .collect();
-        let empty = chips.is_empty();
-        h_flex()
-            .h(px(CHIPS_HEIGHT))
-            .pl(px(INDENT))
-            .pr_4()
-            .gap_1p5()
-            .flex_wrap()
-            .children(chips)
-            .when(empty, |row| {
-                row.text_xs()
-                    .text_color(muted)
-                    .child("Adicione repositórios em [quick_ask] repos no config.toml.")
-            })
+            .find(|(alias, _, _)| alias == model)
+            .map_or_else(|| model.clone().into(), |(_, name, _)| (*name).into())
     }
 
-    fn leading_icon(&self, muted: Hsla) -> AnyElement {
-        match (&self.config.icon, self.mode) {
-            (Some(path), Mode::Question) => img(std::path::PathBuf::from(path))
-                .size(px(ICON_SIZE))
+    fn logo(&self, size: f32) -> AnyElement {
+        match &self.store.quick_ask().icon {
+            Some(path) => img(PathBuf::from(path))
+                .size(px(size))
                 .flex_none()
                 .into_any_element(),
-            (_, Mode::Question) => Icon::empty()
+            None => Icon::empty()
                 .path("action-icons/sparkles.svg")
-                .size(px(ICON_SIZE))
-                .text_color(muted)
-                .into_any_element(),
-            (_, Mode::Repository) => Icon::empty()
-                .path("action-icons/git-branch.svg")
-                .size(px(ICON_SIZE))
-                .text_color(muted)
+                .size(px(size))
+                .text_color(glass::text())
                 .into_any_element(),
         }
+    }
+
+    fn bar(&self, cx: &mut Context<Self>) -> Div {
+        let typing = !self.input.read(cx).value().trim().is_empty();
+        let leading = match self.mode {
+            Mode::Question => self.logo(ICON_SIZE),
+            Mode::Repository => Icon::empty()
+                .path("action-icons/git-branch.svg")
+                .size(px(ICON_SIZE))
+                .text_color(glass::text())
+                .into_any_element(),
+        };
+        h_flex()
+            .flex_none()
+            .h(px(BAR_HEIGHT))
+            .pl_5()
+            .pr_3()
+            .gap_3p5()
+            .child(leading)
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(glass::text())
+                    .child(Input::new(&self.input).appearance(false).large()),
+            )
+            .child(self.model_chip(cx))
+            .child(self.mode_switch(cx))
+            .when(typing, |bar| bar.child(Self::send_button(cx)))
+    }
+
+    fn model_chip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        pill("model-chip", self.model_menu)
+            .gap_1()
+            .child(self.model_name())
+            .child(
+                Icon::empty()
+                    .path("action-icons/chevrons-down.svg")
+                    .size(px(12.0))
+                    .text_color(glass::muted()),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_model_menu(window, cx)))
+    }
+
+    fn mode_switch(&self, cx: &mut Context<Self>) -> Div {
+        let option = |id: &'static str, label: &'static str, mode: Mode, on: bool| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .text_sm()
+                .cursor_pointer()
+                .map(|option| {
+                    if on {
+                        option.bg(glass::pill_on()).text_color(glass::text())
+                    } else {
+                        option.text_color(glass::muted())
+                    }
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
+                .child(label)
+        };
+        h_flex()
+            .flex_none()
+            .p(px(3.0))
+            .rounded_full()
+            .bg(glass::pill())
+            .child(option(
+                "mode-question",
+                "Rápida",
+                Mode::Question,
+                self.mode == Mode::Question,
+            ))
+            .child(option(
+                "mode-repo",
+                "Repo",
+                Mode::Repository,
+                self.mode == Mode::Repository,
+            ))
+    }
+
+    fn send_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("send")
+            .flex_none()
+            .size(px(36.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(glass::text())
+            .cursor_pointer()
+            .child(
+                Icon::empty()
+                    .path("icons/arrow-up.svg")
+                    .size(px(18.0))
+                    .text_color(hsla(0.0, 0.0, 0.07, 1.0)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit(window, cx)))
+    }
+
+    fn model_menu(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.store.quick_ask().model.clone();
+        v_flex()
+            .flex_none()
+            .px_2()
+            .pb_3()
+            .children(MODELS.iter().map(|&(alias, name, blurb)| {
+                let selected = alias == current;
+                h_flex()
+                    .id(alias)
+                    .h(px(MODEL_ROW_HEIGHT))
+                    .px_3()
+                    .rounded_xl()
+                    .justify_between()
+                    .cursor_pointer()
+                    .when(selected, |row| row.bg(glass::bubble()))
+                    .hover(|row| row.bg(glass::pill()))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.set_model(alias, window, cx)),
+                    )
+                    .child(
+                        v_flex()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(glass::text())
+                                    .child(name),
+                            )
+                            .child(div().text_xs().text_color(glass::muted()).child(blurb)),
+                    )
+                    .when(selected, |row| {
+                        row.child(
+                            Icon::empty()
+                                .path("icons/check.svg")
+                                .size(px(16.0))
+                                .text_color(glass::text()),
+                        )
+                    })
+            }))
+    }
+
+    fn repo_pills(&self, cx: &mut Context<Self>) -> Div {
+        let pills: Vec<_> = self
+            .repos()
+            .iter()
+            .enumerate()
+            .map(|(index, repo)| {
+                pill(("repo", index), index == self.repository)
+                    .gap_1p5()
+                    .child(
+                        Icon::empty()
+                            .path("action-icons/folder.svg")
+                            .size(px(13.0))
+                            .text_color(glass::muted()),
+                    )
+                    .child(SharedString::from(repo.name.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_repository(index, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| {
+                            this.remove_repository(index, window, cx);
+                        }),
+                    )
+            })
+            .collect();
+        h_flex()
+            .flex_none()
+            .h(px(CHIPS_HEIGHT))
+            .pl(px(20.0 + ICON_SIZE + 14.0))
+            .pr_4()
+            .gap_2()
+            .overflow_hidden()
+            .children(pills)
+            .child(
+                pill("pick-folder", false)
+                    .gap_1p5()
+                    .border_dashed()
+                    .text_color(glass::text())
+                    .child(
+                        Icon::empty()
+                            .path("icons/folder-plus.svg")
+                            .size(px(13.0))
+                            .text_color(glass::text()),
+                    )
+                    .child("Escolher pasta…")
+                    .on_click(cx.listener(|_, _, window, cx| Self::pick_folder(window, cx))),
+            )
+    }
+
+    fn conversation(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let streaming = self.events.is_some();
+        let last = self.turns.len().saturating_sub(1);
+        div()
+            .id("conversation")
+            .flex_none()
+            .h(px(CONVERSATION_HEIGHT))
+            .w_full()
+            .px_5()
+            .py_4()
+            .border_t_1()
+            .border_color(glass::divider())
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .gap_4()
+                    .children(self.turns.iter().enumerate().map(|(index, turn)| {
+                        v_flex()
+                            .gap_3()
+                            .child(
+                                h_flex().justify_end().child(
+                                    div()
+                                        .max_w(px(WIDTH * 0.72))
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_tl(px(18.0))
+                                        .rounded_tr(px(18.0))
+                                        .rounded_bl(px(18.0))
+                                        .rounded_br(px(6.0))
+                                        .bg(glass::bubble())
+                                        .border_1()
+                                        .border_color(glass::divider())
+                                        .text_sm()
+                                        .text_color(glass::text())
+                                        .child(turn.question.clone()),
+                                ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .size(px(AVATAR_SIZE))
+                                            .rounded_full()
+                                            .bg(glass::pill())
+                                            .border_1()
+                                            .border_color(glass::divider())
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(self.logo(16.0)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .text_color(glass::text())
+                                            .child(TextView::new(&turn.answer).selectable(true))
+                                            .when(index == last && !streaming, |answer| {
+                                                answer.child(Self::answer_actions(cx))
+                                            }),
+                                    ),
+                            )
+                    })),
+            )
+    }
+
+    fn answer_actions(cx: &mut Context<Self>) -> Div {
+        let action = |id: &'static str, icon: &'static str, label: &'static str| {
+            h_flex()
+                .id(id)
+                .gap_1()
+                .text_xs()
+                .text_color(glass::muted())
+                .cursor_pointer()
+                .hover(|action| action.text_color(glass::text()))
+                .child(Icon::empty().path(icon).size(px(13.0)))
+                .child(label)
+        };
+        h_flex()
+            .mt_2()
+            .gap_4()
+            .child(
+                action("copy", "action-icons/copy.svg", "Copiar")
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_last(cx))),
+            )
+            .child(
+                action("redo", "action-icons/rotate-cw.svg", "Refazer")
+                    .on_click(cx.listener(|this, _, window, cx| this.redo(window, cx))),
+            )
+    }
+
+    fn footer(&self) -> Div {
+        let left: AnyElement = match (&self.status, self.events.is_some(), self.took) {
+            (Some(status), true, _) => h_flex()
+                .gap_2()
+                .child(thinking_dots())
+                .child(status.clone())
+                .into_any_element(),
+            (Some(status), false, _) => div().child(status.clone()).into_any_element(),
+            (None, _, Some(took)) => div()
+                .child(format!("Respondido em {} s", took.as_secs().max(1)))
+                .into_any_element(),
+            (None, _, None) => div().into_any_element(),
+        };
+        h_flex()
+            .flex_none()
+            .h(px(FOOTER_HEIGHT))
+            .px_5()
+            .justify_between()
+            .text_xs()
+            .text_color(glass::muted())
+            .child(left)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(key_hint("↵", "enviar"))
+                    .child(key_hint("Tab", "modo"))
+                    .child(key_hint("Esc", "fechar")),
+            )
     }
 }
 
@@ -360,28 +779,89 @@ fn placeholder(mode: Mode) -> &'static str {
     }
 }
 
+/// A rounded pill, lit when `on`.
+fn pill(id: impl Into<gpui::ElementId>, on: bool) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .text_sm()
+        .cursor_pointer()
+        .map(|pill| {
+            if on {
+                pill.bg(glass::pill_on())
+                    .border_color(glass::border())
+                    .text_color(glass::text())
+            } else {
+                pill.bg(glass::pill())
+                    .border_color(glass::divider())
+                    .text_color(glass::muted())
+            }
+        })
+}
+
+fn key_hint(key: &'static str, label: &'static str) -> Div {
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .px_1p5()
+                .rounded(px(5.0))
+                .border_1()
+                .border_b_2()
+                .border_color(glass::border())
+                .bg(glass::pill())
+                .text_color(glass::text())
+                .child(key),
+        )
+        .child(label)
+}
+
+/// Three dots that rise in turn while Claude works.
+fn thinking_dots() -> Div {
+    h_flex().gap_1().children((0..3_u8).map(|index| {
+        div()
+            .size(px(5.0))
+            .rounded_full()
+            .bg(glass::text())
+            .with_animation(
+                ("dot", usize::from(index)),
+                Animation::new(Duration::from_millis(1200)).repeat(),
+                move |dot, delta| {
+                    let phase = (delta - f32::from(index) * 0.15).rem_euclid(1.0);
+                    let lift = (phase * std::f32::consts::TAU).sin().max(0.0);
+                    dot.opacity(0.3 + 0.7 * lift)
+                },
+            )
+    }))
+}
+
 impl Render for QuickAsk {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (background, border, muted, accent) = (
-            theme.background,
-            theme.border,
-            theme.muted_foreground,
-            theme.primary,
-        );
-        let model = SharedString::from(self.config.model.clone());
-
+        let has_turns = !self.turns.is_empty();
+        let bar = self.bar(cx);
         v_flex()
             .id("quick-ask")
             .size_full()
             .overflow_hidden()
-            .bg(background)
+            .bg(glass::fill())
             .border_1()
-            .border_color(border)
-            .rounded(px(16.0))
+            .border_color(glass::border())
+            .rounded(px(22.0))
+            .text_color(glass::text())
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" => cx.quit(),
+                    "escape" => {
+                        if this.model_menu {
+                            this.toggle_model_menu(window, cx);
+                        } else {
+                            cx.quit();
+                        }
+                        cx.stop_propagation();
+                    }
                     "tab" => {
                         this.toggle_mode(window, cx);
                         cx.stop_propagation();
@@ -389,58 +869,19 @@ impl Render for QuickAsk {
                     _ => {}
                 }
             }))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(BAR_HEIGHT))
-                    .px_4()
-                    .gap_3()
-                    .when(self.has_answer, |bar| bar.border_b_1().border_color(border))
-                    .child(self.leading_icon(muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.input).appearance(false).large()),
-                    )
-                    .when(self.has_answer, |bar| {
-                        bar.child(div().flex_none().text_xs().text_color(muted).child(model))
-                    })
-                    .child(self.mode_chip(accent, muted, border, cx)),
-            )
+            .child(bar)
+            .when(self.model_menu, |column| column.child(self.model_menu(cx)))
             .when(self.mode == Mode::Repository, |column| {
-                column.child(self.repo_chips(accent, muted, border, cx))
+                column.child(self.repo_pills(cx))
             })
-            .when(self.has_answer, |column| {
-                column
-                    .child(
-                        div()
-                            .id("answer")
-                            .flex_1()
-                            .w_full()
-                            .pl(px(INDENT))
-                            .pr_4()
-                            .py_3()
-                            .track_scroll(&self.scroll)
-                            .overflow_y_scroll()
-                            .child(TextView::new(&self.answer).selectable(true)),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .px_4()
-                            .pb_2()
-                            .justify_between()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(self.status.clone().unwrap_or_default())
-                            .child("Enter envia · Tab troca o modo · Esc fecha"),
-                    )
+            .when(has_turns, |column| {
+                column.child(self.conversation(cx)).child(self.footer())
             })
     }
 }
 
-/// Open the window for `config` in `mode`.
-pub fn open(config: QuickAskConfig, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
+/// Open the window in `mode`.
+pub fn open(store: Store, mode: Mode, cx: &mut App) -> anyhow::Result<()> {
     let height = if mode == Mode::Repository {
         BAR_HEIGHT + CHIPS_HEIGHT
     } else {
@@ -460,6 +901,11 @@ pub fn open(config: QuickAskConfig, mode: Mode, cx: &mut App) -> anyhow::Result<
             )
         },
     );
+    let background = if cfg!(target_os = "windows") {
+        gpui::WindowBackgroundAppearance::Blurred
+    } else {
+        gpui::WindowBackgroundAppearance::Transparent
+    };
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -467,11 +913,12 @@ pub fn open(config: QuickAskConfig, mode: Mode, cx: &mut App) -> anyhow::Result<
         show: true,
         is_resizable: false,
         is_minimizable: false,
-        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        window_background: background,
         ..gpui::WindowOptions::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| QuickAsk::new(config, mode, window, cx))
+        crate::platform::round_corners(window);
+        cx.new(|cx| QuickAsk::new(store, mode, window, cx))
     })?;
     Ok(())
 }
