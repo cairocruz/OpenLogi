@@ -37,7 +37,26 @@ def section_bounds(lines, header):
     return start + 1, end
 
 
+def drop_sections(lines, prefix, include_self=True):
+    """Apaga as seções cujo cabeçalho começa com `prefix` (ex.: o slot Top
+    que o app gravou como `[... .slots.Top]` e o leque dele como
+    `[[... .slots.Top.submenu]]`), com o corpo de cada uma."""
+    i = 0
+    while i < len(lines):
+        name = lines[i].strip().lstrip("[").rstrip("]")
+        if lines[i].startswith("[") and (
+            (include_self and name == prefix) or name.startswith(prefix + ".")
+        ):
+            end = i + 1
+            while end < len(lines) and not lines[end].startswith("["):
+                end += 1
+            del lines[i:end]
+        else:
+            i += 1
+
+
 def set_slot(lines, header, slot, new_line):
+    drop_sections(lines, header.strip("[]") + "." + slot)
     bounds = section_bounds(lines, header)
     if bounds is None:
         lines.extend(["", header, new_line])
@@ -51,6 +70,7 @@ def set_slot(lines, header, slot, new_line):
 
 
 def replace_body(lines, header, body):
+    drop_sections(lines, header.strip("[]"), include_self=False)
     bounds = section_bounds(lines, header)
     if bounds is None:
         lines.extend([""] + [header] + body)
@@ -82,6 +102,30 @@ def template_slot(tlines, header, slot):
     raise SystemExit("modelo sem o slot %s em %s" % (slot, header))
 
 
+def repair_headers(text):
+    """Conserta o estrago das versões antigas do OpenLogi: ao salvar, elas
+    podiam jogar o comentário de cima de um slot para dentro do cabeçalho,
+    deixando linhas como `[# comentário` seguidas de `devices."…".Top]`.
+    O comentário volta para cima e os colchetes voltam para o cabeçalho."""
+    out = []
+    pending = ""
+    for line in text.split("\n"):
+        match = re.match(r"^(\[+)\s*(#.*)$", line)
+        if match and not pending:
+            pending = match.group(1)
+            out.append(match.group(2))
+            continue
+        if pending:
+            if line.strip() == "" or line.lstrip().startswith("#"):
+                out.append(line)
+                continue
+            out.append(pending + line.lstrip())
+            pending = ""
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     wsl = "--wsl" in sys.argv
@@ -97,6 +141,13 @@ def main():
         return
 
     text = config.read_text(encoding="utf-8")
+    repaired = repair_headers(text)
+    if repaired != text:
+        backup = config.with_name("config.quebrado-%s.toml" % time.strftime("%Y%m%d-%H%M%S"))
+        shutil.copy2(config, backup)
+        config.write_text(repaired, encoding="utf-8")
+        print("Config consertado (o arquivo quebrado ficou em %s)" % backup.name)
+        text = repaired
     match = re.search(r'(?m)^\[devices\."([A-Za-z0-9:._-]+)"', text)
     device = match.group(1) if match else DEVICE
     tlines = template_lines(device, logos, wsl)
