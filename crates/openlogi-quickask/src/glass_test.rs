@@ -1,6 +1,7 @@
 //! `openlogi-quickask --glass-test`: one small window per way of putting
 //! glass behind a window, side by side and lettered, so a single screenshot
-//! on a real Windows desktop shows which ones work there. Escape closes all.
+//! on a real Windows desktop shows which ones work there. Escape in any of
+//! them closes all.
 
 use gpui::{
     App, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
