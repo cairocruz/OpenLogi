@@ -25,9 +25,12 @@ DEVICE = "serial:2631zad7rx68"
 
 def section_bounds(lines, header):
     """Índices [início, fim) do corpo da seção `header`, ou None."""
-    try:
-        start = lines.index(header)
-    except ValueError:
+    wanted = re.sub(r"\s+", "", header)
+    start = next(
+        (i for i, line in enumerate(lines) if re.sub(r"\s+", "", line) == wanted),
+        None,
+    )
+    if start is None:
         return None
     end = start + 1
     while end < len(lines) and not lines[end].startswith("["):
@@ -43,7 +46,8 @@ def drop_sections(lines, prefix, include_self=True):
     `[[... .slots.Top.submenu]]`), com o corpo de cada uma."""
     i = 0
     while i < len(lines):
-        name = lines[i].strip().lstrip("[").rstrip("]")
+        # O app às vezes grava espaços antes do `]`; compara sem eles.
+        name = re.sub(r"\s+", "", lines[i]).strip("[]")
         if lines[i].startswith("[") and (
             (include_self and name == prefix) or name.startswith(prefix + ".")
         ):
@@ -119,7 +123,7 @@ def repair_headers(text):
             if line.strip() == "" or line.lstrip().startswith("#"):
                 out.append(line)
                 continue
-            out.append(pending + line.lstrip())
+            out.append(pending + re.sub(r"\s+(\]+)\s*$", r"\1", line.strip()))
             pending = ""
             continue
         out.append(line)
