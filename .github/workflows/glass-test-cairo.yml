@@ -1,0 +1,38 @@
+# Compila só a janela de pergunta rápida, pra testes rápidos de visual no
+# Windows. Publica o .exe solto no Release "cairo-latest".
+name: Teste rápido da barra (Cairo)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cairo-v2]
+    paths: [crates/openlogi-quickask/**]
+
+jobs:
+  quickask:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cairo-windows-release
+          save-if: false
+      - name: Compilar
+        run: cargo build --release --target x86_64-pc-windows-msvc -p openlogi-quickask
+      - name: Publicar o .exe solto
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item target\x86_64-pc-windows-msvc\release\openlogi-quickask.exe openlogi-quickask-teste.exe
+          gh release upload cairo-latest openlogi-quickask-teste.exe -R $env:GITHUB_REPOSITORY --clobber
