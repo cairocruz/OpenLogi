@@ -24,6 +24,15 @@ fn an_off_palette_color_is_the_custom_color() {
 }
 
 #[test]
+fn a_keyboard_on_a_theme_selects_no_custom_color() {
+    let themed = Lighting {
+        theme: openlogi_core::config::LightingTheme::Claude,
+        ..lighting(true, Rgb::new(0x00, 0xff, 0xaa))
+    };
+    assert_eq!(custom_color(&themed), None);
+}
+
+#[test]
 fn lighting_off_selects_no_custom_color() {
     assert_eq!(
         custom_color(&lighting(false, Rgb::new(0x00, 0xff, 0xaa))),
@@ -204,7 +213,7 @@ mod picker {
     use gpui_kit::component::color_picker::ColorPickerState;
     use gpui_kit::component::slider::{SliderEvent, SliderState};
     use openlogi_core::color::Rgb;
-    use openlogi_core::config::{Config, UiScale};
+    use openlogi_core::config::{Config, LightingTheme, UiScale};
     use openlogi_core::device::{Capabilities, DeviceKind};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -325,6 +334,52 @@ mod picker {
 
     fn is_open(picker: &Entity<ColorPickerState>, cx: &mut VisualTestContext) -> bool {
         cx.read(|cx| picker.read(cx).is_open())
+    }
+
+    fn theme(cx: &mut VisualTestContext) -> LightingTheme {
+        cx.read(|cx| AppState::try_read(cx).unwrap().lighting().theme)
+    }
+
+    /// Click the element `selector` names where a user would.
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds(selector).expect("the element renders");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_claude_theme_lights_the_keys_until_a_color_is_picked(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (_panel, mut receiver, cx) = panel(cx);
+        cx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                let mut off = state.lighting();
+                off.enabled = false;
+                state.commit_lighting(off)
+            });
+        });
+        cx.run_until_parked();
+        lighting_writes(&mut receiver);
+
+        click(cx, "claude-theme-row-control");
+        assert_eq!(theme(cx), LightingTheme::Claude);
+        assert!(current(cx).0, "the theme turns the keys on");
+        assert_eq!(lighting_writes(&mut receiver), 1);
+
+        cx.update(|_, cx| super::super::light_the_keys(CUSTOM, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            theme(cx),
+            LightingTheme::Fixed,
+            "a picked color ends the theme"
+        );
+        assert_eq!(current(cx), (true, CUSTOM));
+
+        click(cx, "claude-theme-row-control");
+        click(cx, "claude-theme-row-control");
+        assert_eq!(theme(cx), LightingTheme::Fixed);
+        assert!(current(cx).0, "turning the theme off leaves the keys lit");
     }
 
     #[gpui::test]

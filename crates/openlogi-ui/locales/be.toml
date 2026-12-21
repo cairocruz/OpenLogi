@@ -751,6 +751,8 @@ auto_on_with_camera = "Аўтаўключэнне з камерай"
 camera_light_auto_description = "Уключайце гэта святло, пакуль выкарыстоўваецца якая-небудзь камера, і выключайце, калі камеры перастаюць працаваць."
 keyboard_lighting_description = "Ужываецца OpenLogi, пакуль ён працуе, і не захоўваецца ў клавіятуры."
 custom_color = "Свой колер"
+claude_theme = "Claude Code theme"
+claude_theme_description = "The keys follow what Claude Code is doing: working, asking for permission, finished, or stopped by an error."
 
 [action_ring]
 actions_ring = "Кола дзеянняў"

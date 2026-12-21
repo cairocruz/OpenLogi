@@ -751,6 +751,8 @@ auto_on_with_camera = "Automatisch aan met camera"
 camera_light_auto_description = "Schakel de verlichting in zodra een camera wordt gebruikt en uit wanneer geen camera actief is."
 keyboard_lighting_description = "Toegepast door OpenLogi zolang het draait, niet opgeslagen op het toetsenbord."
 custom_color = "Aangepaste kleur"
+claude_theme = "Claude Code theme"
+claude_theme_description = "The keys follow what Claude Code is doing: working, asking for permission, finished, or stopped by an error."
 
 [action_ring]
 actions_ring = "Actiering"

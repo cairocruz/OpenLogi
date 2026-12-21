@@ -1,7 +1,8 @@
 //! RGB keyboard lighting controls.
 //!
-//! A palette of color swatches, an on/off toggle, and a brightness slider,
-//! persisted per device via [`AppState::commit_lighting`] and pushed to the
+//! A palette of color swatches, an on/off toggle, the Claude Code theme
+//! toggle, and a brightness slider, persisted per device via
+//! [`AppState::commit_lighting`] and pushed to the
 //! keyboard through `openlogi_agent_core::hardware::set_lighting_in_background`
 //! (the agent, over IPC — the GUI has no device I/O of its own).
 
@@ -17,7 +18,7 @@ use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::slider::{Slider, SliderEvent};
 use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use openlogi_core::color::Rgb;
-use openlogi_core::config::Lighting;
+use openlogi_core::config::{Lighting, LightingTheme};
 
 use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -45,10 +46,15 @@ const PALETTE: &[Rgb] = &[
     Rgb::WHITE,
 ];
 
-/// The color the custom control stands for: the current color when the
-/// lighting is on and it is none of the presets.
+/// Whether the keys show `current`'s own color rather than a theme.
+fn shows_its_color(current: &Lighting) -> bool {
+    current.enabled && current.theme == LightingTheme::Fixed
+}
+
+/// The color the custom control stands for: the current color when the keys
+/// show it and it is none of the presets.
 fn custom_color(current: &Lighting) -> Option<Rgb> {
-    (current.enabled && !PALETTE.contains(&current.color)).then_some(current.color)
+    (shows_its_color(current) && !PALETTE.contains(&current.color)).then_some(current.color)
 }
 
 /// A picker color as the 8-bit RGB the keyboard takes. The keys have no
@@ -147,14 +153,15 @@ impl PickerEdit {
     }
 }
 
-/// Turn the lighting on in `color`. Every explicit pick is written, even one
-/// that matches what the panel shows: with nothing saved, that is only the
-/// default.
+/// Turn the lighting on in `color`, leaving any theme. Every explicit pick is
+/// written, even one that matches what the panel shows: with nothing saved,
+/// that is only the default.
 fn light_the_keys(color: Rgb, cx: &mut App) {
     AppState::apply(cx, |state| {
         let mut next = state.lighting();
         next.enabled = true;
         next.color = color;
+        next.theme = LightingTheme::Fixed;
         state.commit_lighting(next)
     });
 }
@@ -362,6 +369,26 @@ impl Render for LightingPanel {
                     .children(swatches)
                     .child(custom),
             )
+            .child(toggle_row(
+                "claude-theme-row",
+                pal,
+                tr!("lighting.claude_theme"),
+                tr!("lighting.claude_theme_description"),
+                Toggle::new("claude-theme-toggle")
+                    .selected(lighting.enabled && lighting.theme == LightingTheme::Claude)
+                    .on_change(|on, _window, cx| {
+                        AppState::apply(cx, |state| {
+                            let mut next = state.lighting();
+                            if *on {
+                                next.enabled = true;
+                                next.theme = LightingTheme::Claude;
+                            } else {
+                                next.theme = LightingTheme::Fixed;
+                            }
+                            state.commit_lighting(next)
+                        });
+                    }),
+            ))
             .child(
                 SliderRow::new(
                     tr!("camera.brightness"),
@@ -382,7 +409,7 @@ impl Render for LightingPanel {
 /// against a blue or indigo swatch. The ring also shows, muted, under the
 /// pointer, so the swatches read as pressable before one is pressed.
 fn swatch(color: Rgb, current: &Lighting, pal: Palette) -> impl IntoElement {
-    let selected = current.enabled && current.color == color;
+    let selected = shows_its_color(current) && current.color == color;
     let outer = SWATCH_RING + SWATCH_RING_GAP;
     BaseButton::new(("light-swatch", color.packed()))
         .role(Role::RadioButton)

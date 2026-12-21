@@ -751,6 +751,8 @@ auto_on_with_camera = "Kamerayla otomatik aç"
 camera_light_auto_description = "Herhangi bir kamera kullanılırken bu ışık açılır, kameralar durunca kapatılır."
 keyboard_lighting_description = "OpenLogi çalıştığı sürece uygulanır, klavyeye kaydedilmez."
 custom_color = "Özel renk"
+claude_theme = "Claude Code theme"
+claude_theme_description = "The keys follow what Claude Code is doing: working, asking for permission, finished, or stopped by an error."
 
 [action_ring]
 actions_ring = "Eylem Halkası"

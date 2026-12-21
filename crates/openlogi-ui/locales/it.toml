@@ -751,6 +751,8 @@ auto_on_with_camera = "Accensione automatica con la fotocamera"
 camera_light_auto_description = "Accendi questa luce quando una fotocamera è in uso e spegnila quando tutte si fermano."
 keyboard_lighting_description = "Applicata da OpenLogi mentre è in esecuzione, non salvata sulla tastiera."
 custom_color = "Colore personalizzato"
+claude_theme = "Claude Code theme"
+claude_theme_description = "The keys follow what Claude Code is doing: working, asking for permission, finished, or stopped by an error."
 
 [action_ring]
 actions_ring = "Anello azioni"
