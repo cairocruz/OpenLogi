@@ -1,7 +1,8 @@
 //! Preflight and compensated ownership for `0x8071` software control: solid
-//! Static effects, `0x8081` per-key frames painted under the same claim, and
-//! the hand-back a long-lived host owes on exit.
+//! Static and fading Breathing effects, `0x8081` per-key frames painted under
+//! the same claim, and the hand-back a long-lived host owes on exit.
 
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use hidpp::channel::{ChannelError, HidppChannel};
@@ -20,8 +21,13 @@ use super::{
 use crate::write::unit_id::unit_id;
 
 const FEATURE: u16 = 0x8071;
-// The effect ID is stable; each cluster's index for it is discovered separately.
-const STATIC_RGB: u16 = 1;
+// Effect IDs are stable; each cluster's index for one is discovered separately.
+pub(super) const STATIC_RGB: u16 = 1;
+/// The colour fading out and back in.
+pub(super) const BREATHING: u16 = 0x0a;
+/// The Breathing intensity byte, a percentage. The colour a write carries is
+/// already scaled by the configured brightness, so the fade peaks at it.
+const FULL_INTENSITY: u8 = 100;
 
 #[cfg(test)]
 mod tests;
@@ -57,17 +63,21 @@ impl RgbControlLease {
     }
 }
 
-/// The `0x8071` effect engine and the Static effect each cluster offers,
+/// The `0x8071` effect engine and the index each cluster gives one effect,
 /// read before any mutation.
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
     unit: Option<[u8; 4]>,
-    statics: Vec<(u8, u8)>,
+    /// The effect ID [`Self::effects`] holds, [`STATIC_RGB`] or [`BREATHING`].
+    effect: u16,
+    /// `(cluster, effect index)` for every cluster that offers [`Self::effect`].
+    effects: Vec<(u8, u8)>,
     complete: bool,
 }
 
-/// Open `0x8071`, identify the device, and read every cluster's Static
-/// effect. `None` when the device has no RGB effect engine.
+/// Open `0x8071`, identify the device, and read where every cluster lists
+/// `effect` ([`STATIC_RGB`] or [`BREATHING`]). `None` when the device has no
+/// RGB effect engine.
 ///
 /// Every write reads the unit ID, including one that will find control
 /// already held: a device paired into the slot since the last write may be
@@ -77,6 +87,7 @@ pub(super) struct RgbEngine {
 pub(super) async fn probe(
     channel: &Arc<HidppChannel>,
     index: u8,
+    effect: u16,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<Option<RgbEngine>, WriteError> {
     let opened = scope
@@ -96,25 +107,26 @@ pub(super) async fn probe(
     let unit = scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
         .await?;
-    let (statics, complete) = discover(&feature, scope).await?;
+    let (effects, complete) = discover(&feature, effect, scope).await?;
     Ok(Some(RgbEngine {
         feature,
         unit,
-        statics,
+        effect,
+        effects,
         complete,
     }))
 }
 
 impl RgbEngine {
-    /// Whether every cluster offers a Static effect, so one claim colours the
-    /// whole device without a per-key frame.
+    /// Whether every cluster offers the probed effect, so one claim colours
+    /// the whole device without a per-key frame.
     pub(super) fn is_complete(&self) -> bool {
         self.complete
     }
 
-    /// Colour every cluster with its Static effect. Callers check
-    /// [`Self::is_complete`] first: a partial engine cannot colour the device
-    /// by itself and must fall back before claiming.
+    /// Colour every cluster with its Static effect. Callers probe for
+    /// [`STATIC_RGB`] and check [`Self::is_complete`] first: a partial engine
+    /// cannot colour the device by itself and must fall back before claiming.
     pub(super) async fn apply(
         &self,
         index: u8,
@@ -126,6 +138,28 @@ impl RgbEngine {
             self.paint_statics(color, scope).await
         })
         .await
+    }
+
+    /// Fade every cluster's `color` out and back in, once per `period`.
+    /// Callers probe for [`BREATHING`] and check [`Self::is_complete`] first.
+    ///
+    /// The parameters follow the layout Solaar documents for Breathing:
+    /// colour, big-endian period, waveform `0` (the firmware default) and an
+    /// intensity percentage.
+    pub(super) async fn breathe(
+        &self,
+        index: u8,
+        color: Rgb,
+        period: NonZeroU16,
+        scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+    ) -> Result<RgbControlLease, WriteError> {
+        debug_assert!(self.complete, "a partial engine must not claim alone");
+        debug_assert_eq!(self.effect, BREATHING, "probed for another effect");
+        let (r, g, b) = color.components();
+        let [hi, lo] = period.get().to_be_bytes();
+        let params = [r, g, b, hi, lo, 0, FULL_INTENSITY, 0, 0, 0];
+        self.under_control(index, scope, async |_| self.paint(params, scope).await)
+            .await
     }
 
     /// Paint a `0x8081` frame under software control. Per-key paint is a
@@ -175,10 +209,20 @@ impl RgbEngine {
         color: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<(), WriteError> {
+        debug_assert_eq!(self.effect, STATIC_RGB, "probed for another effect");
         let (r, g, b) = color.components();
         let mut params = [0; CLUSTER_EFFECT_PARAM_COUNT];
         params[..3].copy_from_slice(&[r, g, b]);
-        for &(cluster, effect) in &self.statics {
+        self.paint(params, scope).await
+    }
+
+    /// Write `params` to the probed effect of every cluster that offers it.
+    async fn paint(
+        &self,
+        params: [u8; CLUSTER_EFFECT_PARAM_COUNT],
+        scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+    ) -> Result<(), WriteError> {
+        for &(cluster, effect) in &self.effects {
             scope.check()?;
             self.feature
                 .set_rgb_cluster_effect(
@@ -309,16 +353,18 @@ async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteE
         .map_err(|_| WriteError::DeviceUnreachable { index })
 }
 
-/// Each cluster's Static effect `(cluster, effect index)`, and whether every
-/// cluster has one. A device that reports no clusters is never complete.
+/// Where each cluster lists the effect `wanted`, as `(cluster, effect
+/// index)`, and whether every cluster has it. A device that reports no
+/// clusters is never complete.
 async fn discover(
     feature: &RgbEffectsFeature,
+    wanted: u16,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(Vec<(u8, u8)>, bool), WriteError> {
     let info = scope
         .read(async { feature.get_device_info().await.map_err(classify) })
         .await?;
-    let mut statics = Vec::with_capacity(usize::from(info.cluster_count));
+    let mut effects = Vec::with_capacity(usize::from(info.cluster_count));
     let mut complete = info.cluster_count > 0;
     for cluster in 0..info.cluster_count {
         let info = scope
@@ -334,17 +380,17 @@ async fn discover(
                         .map_err(classify)
                 })
                 .await?;
-            if info.effect_id == STATIC_RGB {
+            if info.effect_id == wanted {
                 found = Some(effect);
                 break;
             }
         }
         match found {
-            Some(effect) => statics.push((cluster, effect)),
+            Some(effect) => effects.push((cluster, effect)),
             None => complete = false,
         }
     }
-    Ok((statics, complete))
+    Ok((effects, complete))
 }
 
 fn classify(error: Hidpp20Error) -> WriteError {

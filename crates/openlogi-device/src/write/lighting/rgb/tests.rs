@@ -6,7 +6,7 @@ use openlogi_core::color::Rgb;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 use crate::write::lighting::rgb::RgbControlLease;
 use crate::write::{
-    HidppFeatureErrorKind, HidppOperation, LightingMethod, LightingWrite, WriteError,
+    HidppFeatureErrorKind, HidppOperation, LightEffect, LightingMethod, LightingWrite, WriteError,
     release_rgb_control,
 };
 use crate::{DeviceRoute, SharedChannel};
@@ -16,6 +16,7 @@ fn write() -> LightingWrite {
     LightingWrite {
         method: LightingMethod::Auto,
         color: Rgb::new(0x17, 0x82, 0xc4),
+        effect: LightEffect::Fixed,
     }
 }
 
@@ -680,5 +681,81 @@ async fn rgb_unreadable_unit_id_fails_before_claiming() {
         let reports = handle.written_reports();
         assert!(control_writes(&reports).is_empty(), "nothing was claimed");
         assert!(reports.iter().all(|r| !is_effect(r)));
+    }
+}
+
+/// `respond`, but cluster 0 lists Breathing first and Static second, and
+/// cluster 1 lists Static and then Breathing.
+fn breathing(
+    respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let mut reply = respond(request)?;
+        if request[2] == 8 && request[3] >> 4 == 0 {
+            match (request[4], request[5]) {
+                (1, 0xff) => reply[8] = 2,
+                (0, 0) | (1, 1) => reply[6..8].copy_from_slice(&0x000a_u16.to_be_bytes()),
+                (1, 0) => reply[6..8].copy_from_slice(&1_u16.to_be_bytes()),
+                _ => {}
+            }
+        }
+        Some(reply)
+    }
+}
+
+fn breathing_write() -> LightingWrite {
+    LightingWrite {
+        effect: LightEffect::Breathing {
+            period_ms: std::num::NonZeroU16::new(3000).unwrap(),
+        },
+        ..write()
+    }
+}
+
+#[tokio::test]
+async fn rgb_breathing_fades_every_cluster_under_one_claim() {
+    let (shared, handle) = device(breathing(response)).await;
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    let reports = handle.written_reports();
+    assert_eq!(control_writes(&reports), [CLAIM.as_slice()]);
+    let effects: Vec<_> = reports.iter().filter(|r| is_effect(r)).collect();
+    assert_eq!(
+        effects.len(),
+        2,
+        "one Breathing write per cluster, no Static"
+    );
+    for (report, (cluster, effect)) in effects.iter().zip([(0, 0), (1, 1)]) {
+        assert_eq!(&report[4..6], &[cluster, effect]);
+        assert_eq!(
+            &report[6..16],
+            &[0x17, 0x82, 0xc4, 0x0b, 0xb8, 0, 100, 0, 0, 0],
+            "colour, big-endian period, default waveform, full intensity"
+        );
+        assert_eq!(report[16], 1, "volatile, full-power effects only");
+    }
+    assert_no_fallback(&reports);
+}
+
+#[tokio::test]
+async fn rgb_breathing_without_the_effect_shows_the_colour_steady() {
+    let (shared, handle) = device(response).await;
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    let reports = handle.written_reports();
+    assert_eq!(
+        control_writes(&reports),
+        [CLAIM.as_slice()],
+        "the missing effect is found before anything is claimed"
+    );
+    let effects: Vec<_> = reports.iter().filter(|r| is_effect(r)).collect();
+    assert_eq!(effects.len(), 2);
+    for (report, (cluster, effect)) in effects.iter().zip([(0, 1), (1, 0)]) {
+        assert_eq!(&report[4..6], &[cluster, effect], "each cluster's Static");
+        assert_eq!(&report[6..16], &[0x17, 0x82, 0xc4, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

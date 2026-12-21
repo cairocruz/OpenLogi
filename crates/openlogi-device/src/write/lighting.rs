@@ -1,3 +1,4 @@
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -117,19 +118,37 @@ pub async fn set_keyboard_color_with(
     LightingWrite {
         method,
         color: openlogi_core::color::Rgb::new(r, g, b),
+        effect: LightEffect::Fixed,
     }
     .apply(backend, route, || false, || true)
     .await
     .map(drop)
 }
 
-/// One complete solid-colour transaction, including RGB ownership rollback.
+/// What a lighting write shows in its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightEffect {
+    /// The colour, steady.
+    Fixed,
+    /// The colour fading out and back in, through the `0x8071` Breathing
+    /// effect. A device that does not offer it on every cluster shows the
+    /// colour steady instead.
+    Breathing {
+        /// One full fade, out and back in, in milliseconds.
+        period_ms: NonZeroU16,
+    },
+}
+
+/// One complete lighting transaction, including RGB ownership rollback.
 #[derive(Clone, Copy)]
 pub struct LightingWrite {
-    /// Preferred protocol path.
+    /// Preferred protocol path. Only [`LightingMethod::Auto`] plays an
+    /// effect; the explicit paths show the colour steady.
     pub method: LightingMethod,
     /// The colour after applying the configured brightness.
     pub color: openlogi_core::color::Rgb,
+    /// How the colour shows.
+    pub effect: LightEffect,
 }
 
 impl LightingWrite {
@@ -186,7 +205,7 @@ impl LightingWrite {
                     .map(|()| None);
             }
             LightingMethod::PerKeyV2 => {
-                let engine = rgb::probe(channel, index, &scope).await?;
+                let engine = rgb::probe(channel, index, rgb::STATIC_RGB, &scope).await?;
                 return self
                     .per_key_v2(channel, index, engine.as_ref(), &scope)
                     .await;
@@ -199,6 +218,16 @@ impl LightingWrite {
             }
             LightingMethod::Auto => {}
         }
+        if let LightEffect::Breathing { period_ms } = self.effect {
+            let engine = rgb::probe(channel, index, rgb::BREATHING, &scope).await?;
+            if let Some(engine) = engine.filter(rgb::RgbEngine::is_complete) {
+                return engine
+                    .breathe(index, self.color, period_ms, &scope)
+                    .await
+                    .map(Some);
+            }
+            debug!("no 0x8071 Breathing on every cluster — showing the colour steady");
+        }
         match scope.read(set_color_effects(channel, index, r, g, b)).await {
             Err(WriteError::FeatureUnsupported { feature_hex })
                 if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
@@ -209,7 +238,7 @@ impl LightingWrite {
         }
         // Every probe precedes the first claim, so an unusable effect engine
         // falls back without mutating the device.
-        let engine = rgb::probe(channel, index, &scope).await?;
+        let engine = rgb::probe(channel, index, rgb::STATIC_RGB, &scope).await?;
         if let Some(engine) = engine.as_ref().filter(|engine| engine.is_complete()) {
             return engine.apply(index, self.color, &scope).await.map(Some);
         }
@@ -346,7 +375,7 @@ pub async fn walk_per_key_zones_on(
         cancelled: || false,
         available: || true,
     };
-    let engine = rgb::probe(channel, index, &scope).await?;
+    let engine = rgb::probe(channel, index, rgb::STATIC_RGB, &scope).await?;
     let target = scope.read(PerKeyV2Target::open(channel, index)).await?;
     let (red, green, blue) = lit.components();
     let lit = Rgb { red, green, blue };
@@ -906,6 +935,7 @@ pub async fn set_keyboard_color_with_on(
     LightingWrite {
         method,
         color: openlogi_core::color::Rgb::new(r, g, b),
+        effect: LightEffect::Fixed,
     }
     .apply_on(shared, || false, || shared.channel().is_connected())
     .await

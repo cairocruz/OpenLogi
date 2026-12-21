@@ -163,6 +163,7 @@ pub async fn set_keyboard_color_with_on(
         LightingWrite {
             method,
             color: Rgb::new(r, g, b),
+            effect: openlogi_device::write::LightEffect::Fixed,
         }
         .apply_on(&channel, || cancel.is_cancelled(), || gate.allows_io())
         .await
