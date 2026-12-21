@@ -11,6 +11,7 @@ fn lighting_roundtrips_per_device() {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
+            theme: LightingTheme::Claude,
         },
     );
     let restored = write_and_read(&cfg);
@@ -20,9 +21,47 @@ fn lighting_roundtrips_per_device() {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
+            theme: LightingTheme::Claude,
         })
     );
     assert_eq!(restored.lighting("absent"), None);
+}
+
+/// A saved lighting table from before themes keeps its colour, and the
+/// Claude Code theme is written by name.
+#[test]
+fn lighting_without_a_theme_stays_on_its_color() {
+    let cfg = toml::from_str::<Config>(
+        r#"
+            schema_version = 3
+            [devices.g513.lighting]
+            enabled = true
+            color = "ff0000"
+            brightness = 50
+            [devices.g515.lighting]
+            theme = "claude"
+        "#,
+    )
+    .expect("parse lighting");
+    assert_eq!(
+        cfg.lighting("g513").map(|lighting| lighting.theme),
+        Some(LightingTheme::Fixed)
+    );
+    assert_eq!(
+        cfg.lighting("g515").map(|lighting| lighting.theme),
+        Some(LightingTheme::Claude)
+    );
+    assert!(
+        toml::from_str::<Config>(
+            r#"
+                schema_version = 3
+                [devices.g515.lighting]
+                theme = "dracula"
+            "#,
+        )
+        .is_err(),
+        "an unknown theme is rejected, not read as the fixed colour"
+    );
 }
 
 #[test]

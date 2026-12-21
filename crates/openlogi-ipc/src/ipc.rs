@@ -201,7 +201,9 @@ pub use succession::Identity;
 ///      [`Agent::action_ring_hover_item`] and [`Agent::action_ring_activate_item`]
 ///      appended.
 /// v49: [`ActionRingPresentation`] gains the picture file `image`.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// v50: `Lighting::theme` appended, with `LightingTheme` — what an RGB
+///      keyboard's keys show.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

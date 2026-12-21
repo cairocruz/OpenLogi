@@ -706,8 +706,8 @@ fn default_true() -> bool {
     true
 }
 
-/// Per-device RGB lighting: a single static color, brightness, and on/off.
-/// Deliberately basic — per-key effects are a later addition.
+/// Per-device RGB lighting: a static color or a theme, brightness, and on/off.
+/// Per-key effects are a later addition.
 ///
 /// Crosses the agent↔GUI IPC (`set_lighting`), so field order is wire format —
 /// changes require a `PROTOCOL_VERSION` bump (guarded by
@@ -732,6 +732,25 @@ pub struct Lighting {
         deserialize_with = "deserialize_brightness"
     )]
     pub brightness: u8,
+    /// What the keys show. A theme replaces [`Self::color`], which is kept
+    /// for when the keys go back to it.
+    #[serde(default)]
+    pub theme: LightingTheme,
+}
+
+/// What an RGB keyboard's keys show.
+///
+/// Crosses the agent↔GUI IPC inside [`Lighting`], so variants are
+/// append-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingTheme {
+    /// The configured color, steady.
+    #[default]
+    Fixed,
+    /// What Claude Code is doing, as its hooks report it through
+    /// `openlogi claude-hook`.
+    Claude,
 }
 
 /// Persisted settings for a standalone light such as Logitech Litra.
@@ -833,6 +852,7 @@ impl Default for Lighting {
             enabled: default_lighting_enabled(),
             color: default_lighting_color(),
             brightness: default_lighting_brightness(),
+            theme: LightingTheme::Fixed,
         }
     }
 }
