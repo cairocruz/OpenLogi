@@ -7,6 +7,7 @@ pub mod api;
 pub mod assets;
 pub mod backlight;
 pub mod camera;
+pub mod claude_hook;
 pub mod diag;
 pub mod fixture;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,10 @@ pub enum Command {
     /// Inspect and control standalone Logitech lights.
     #[command(subcommand)]
     Light(light::LightCmd),
+    /// Pass a Claude Code hook event (its JSON on stdin) to keyboards on the
+    /// Claude Code lighting theme. Prints nothing and always succeeds, so a
+    /// hook never gets in Claude Code's way.
+    ClaudeHook(claude_hook::ClaudeHookArgs),
 }
 
 impl Command {
@@ -60,6 +65,7 @@ impl Command {
             Self::Diag(cmd) => cmd.run().await?,
             Self::Fixture(cmd) => cmd.run().await?,
             Self::Light(cmd) => cmd.run().await?,
+            Self::ClaudeHook(args) => claude_hook::run(args).await,
         }
         Ok(ExitCode::SUCCESS)
     }

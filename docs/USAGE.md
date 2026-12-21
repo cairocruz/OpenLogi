@@ -290,6 +290,38 @@ Stable error codes: `agent_unavailable`, `handshake_failed`, `version_mismatch`,
 `config_reload_failed`, and `config_reload_unknown`. A protocol mismatch requires matching
 OpenLogi CLI and agent builds; it never triggers direct-hardware fallback.
 
+## Claude Code on the keyboard
+
+An RGB keyboard set to the Claude Code theme (`theme = "claude"` in its
+`lighting` table, or the toggle in its Lighting tab) shows what Claude Code is
+doing: terracotta at rest, terracotta fading slowly while it works, amber
+fading quickly while it waits for a permission decision, a green flash when a
+turn finishes, and red after an API error. With several sessions open, the
+keys show the most urgent one.
+
+Claude Code reports to it through `openlogi claude-hook`, which reads one
+hook's JSON on stdin, prints nothing and always exits with status 0. Run it
+in the background (`"async": true`) for `SessionStart`, `UserPromptSubmit`,
+`PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`,
+`StopFailure`, `Interrupt` and `SessionEnd`, and for `Notification` with the
+`idle_prompt` matcher only:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "openlogi", "args": ["claude-hook"], "async": true }] }
+    ],
+    "Notification": [
+      { "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "openlogi", "args": ["claude-hook"], "async": true }] }
+    ]
+  }
+}
+```
+
+`openlogi claude-hook --event prompt` reports one event by hand, to try the
+theme without Claude Code.
+
 ## Asset synchronization
 
 Asset synchronization probes `assets.openlogi.org`, the Cloudflare Pages alias

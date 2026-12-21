@@ -260,7 +260,9 @@ Common device fields are:
 - `action_ring`: default and complete per-application eight-slot layouts;
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
-- `lighting`: `enabled`, `color` as `"RRGGBB"`, and `brightness` from 0 to 100.
+- `lighting`: `enabled`, `color` as `"RRGGBB"`, `brightness` from 0 to 100,
+  and `theme`: `"fixed"` (the default) shows `color`, and `"claude"` shows what
+  Claude Code is doing, as its hooks report through `openlogi claude-hook`.
   The Lighting tab sets `color` from its nine presets or from the custom-color
   control after them, which opens a color picker with a palette, sliders and a
   hex field. A palette pick applies at once, a slider drag when you let go of
