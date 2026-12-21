@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Instala ou atualiza o OpenLogi do Cairo no notebook, tudo pelo WSL:
 # baixa o último build, instala no Windows, coloca os logos, atualiza o
-# config sem apagar o que já existe e abre o app.
+# config sem apagar o que já existe, liga a vibração e a luz do teclado no
+# Claude Code do WSL e abre o app.
 #
 # Na pasta deste arquivo:  bash instalar-wsl.sh
 set -euo pipefail
@@ -42,10 +43,13 @@ else
 fi
 
 step "Config"
-for file in atualizar-config.py config-template.toml; do
+for file in atualizar-config.py config-template.toml hooks-claude.py; do
   [ -f "$HERE/$file" ] || curl -fsSL -o "$HERE/$file" "$RAW/$file"
 done
 python3 "$HERE/atualizar-config.py" "$CONFIG" "$BASE_WIN/logos" --wsl
+
+step "Hooks do Claude Code no WSL (vibração do mouse e luz do teclado)"
+python3 "$HERE/hooks-claude.py" "$HOME/.claude/settings.json" "$BASE/bin/openlogi.exe"
 
 step "Conferindo o Claude Code no WSL (a pergunta rápida usa ele)"
 if bash -lic 'command -v claude' >/dev/null 2>&1; then

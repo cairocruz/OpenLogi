@@ -1,6 +1,6 @@
 ﻿# Instala ou atualiza o OpenLogi do Cairo no Windows, tudo de uma vez:
 # baixa o último build, instala, coloca os logos, cria o config (se não
-# existir), liga a vibração do Claude Code e abre o app.
+# existir), liga a vibração e a luz do teclado no Claude Code e abre o app.
 #
 # Na pasta deste arquivo:
 #   powershell -ExecutionPolicy Bypass -File .\instalar.ps1
@@ -65,13 +65,29 @@ if (Test-Path $cfg) {
     Write-Host "Config criado em $cfg"
 }
 
-Step 'Vibração do Claude Code'
+Step 'Hooks do Claude Code (vibração do mouse e luz do teclado)'
 $claudeDir = Join-Path $env:USERPROFILE '.claude'
 $settingsPath = Join-Path $claudeDir 'settings.json'
 New-Item -ItemType Directory -Force -Path $claudeDir | Out-Null
-function New-HapticHook([string]$pattern) {
-    $hook = [ordered]@{ type = 'command'; command = $exe; args = @('api', 'haptic', '--pattern', $pattern) }
-    return , @([ordered]@{ hooks = @($hook) })
+# Todos rodam em segundo plano ("async"), para nunca segurar o Claude Code.
+$light = [ordered]@{ type = 'command'; command = $exe; args = @('claude-hook'); async = $true }
+function New-Haptic([string]$pattern) {
+    [ordered]@{ type = 'command'; command = $exe; args = @('api', 'haptic', '--pattern', $pattern); async = $true }
+}
+$ours = [ordered]@{
+    SessionStart       = @([ordered]@{ hooks = @($light) })
+    UserPromptSubmit   = @([ordered]@{ hooks = @($light) })
+    PermissionRequest  = @([ordered]@{ hooks = @($light) })
+    PostToolUse        = @([ordered]@{ hooks = @($light) })
+    PostToolUseFailure = @([ordered]@{ hooks = @($light) })
+    Stop               = @([ordered]@{ hooks = @($light, (New-Haptic 'done')) })
+    StopFailure        = @([ordered]@{ hooks = @($light) })
+    Interrupt          = @([ordered]@{ hooks = @($light) })
+    SessionEnd         = @([ordered]@{ hooks = @($light) })
+    Notification       = @(
+        [ordered]@{ matcher = 'idle_prompt'; hooks = @($light) },
+        [ordered]@{ hooks = @(New-Haptic 'attention') }
+    )
 }
 $settings = if (Test-Path $settingsPath) {
     [IO.File]::ReadAllText($settingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -80,8 +96,23 @@ if (-not $settings) { $settings = [pscustomobject]@{} }
 if (-not $settings.PSObject.Properties['hooks']) {
     $settings | Add-Member -NotePropertyName hooks -NotePropertyValue ([pscustomobject]@{})
 }
-$settings.hooks | Add-Member -Force -NotePropertyName Stop -NotePropertyValue (New-HapticHook 'done')
-$settings.hooks | Add-Member -Force -NotePropertyName Notification -NotePropertyValue (New-HapticHook 'attention')
+# Tira os hooks antigos do OpenLogi e mantém os teus, depois põe os de agora.
+foreach ($event in @($settings.hooks.PSObject.Properties.Name)) {
+    $kept = @(foreach ($group in @($settings.hooks.$event)) {
+        $hooks = @($group.hooks | Where-Object { "$($_.command)" -notlike '*OpenLogi-Cairo*' })
+        if ($hooks.Count -gt 0) { $group.hooks = $hooks; $group }
+    })
+    if ($kept.Count -gt 0) {
+        $settings.hooks | Add-Member -Force -NotePropertyName $event -NotePropertyValue $kept
+    } else {
+        $settings.hooks.PSObject.Properties.Remove($event)
+    }
+}
+foreach ($event in $ours.Keys) {
+    $groups = @()
+    if ($settings.hooks.PSObject.Properties[$event]) { $groups = @($settings.hooks.$event) }
+    $settings.hooks | Add-Member -Force -NotePropertyName $event -NotePropertyValue @($groups + $ours[$event])
+}
 [IO.File]::WriteAllText($settingsPath, ($settings | ConvertTo-Json -Depth 32), $utf8)
 Write-Host 'Hooks ok.'
 
