@@ -1,6 +1,12 @@
 //! Preflight and compensated ownership for `0x8071` software control: solid
 //! Static and fading Breathing effects, `0x8081` per-key frames painted under
 //! the same claim, and the hand-back a long-lived host owes on exit.
+//!
+//! A steady colour leaves the RGB power modes (full, power save, off) to the
+//! firmware, which dims and wakes the keys with activity. An animation holds
+//! them at full power while it plays: a firmware that wakes the keys restarts
+//! the running effect, and a G515 LS TKL does so on every key press, which
+//! freezes a fade while the user types.
 
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -9,7 +15,7 @@ use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::device::Device;
 use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
-    RgbPersistence, SwControlFlags,
+    RgbPersistence, RgbPowerMode, SwControlFlags,
 };
 use hidpp::protocol::v20::Hidpp20Error;
 use openlogi_core::color::Rgb;
@@ -124,9 +130,10 @@ impl RgbEngine {
         self.complete
     }
 
-    /// Colour every cluster with its Static effect. Callers probe for
-    /// [`STATIC_RGB`] and check [`Self::is_complete`] first: a partial engine
-    /// cannot colour the device by itself and must fall back before claiming.
+    /// Colour every cluster with its Static effect, leaving the power modes
+    /// to the firmware. Callers probe for [`STATIC_RGB`] and check
+    /// [`Self::is_complete`] first: a partial engine cannot colour the device
+    /// by itself and must fall back before claiming.
     pub(super) async fn apply(
         &self,
         index: u8,
@@ -134,14 +141,15 @@ impl RgbEngine {
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
         debug_assert!(self.complete, "a partial engine must not claim alone");
-        self.under_control(index, scope, async |_| {
+        self.under_control(index, PowerModes::Firmware, scope, async |_| {
             self.paint_statics(color, scope).await
         })
         .await
     }
 
-    /// Fade every cluster's `color` out and back in, once per `period`.
-    /// Callers probe for [`BREATHING`] and check [`Self::is_complete`] first.
+    /// Fade every cluster's `color` out and back in, once per `period`,
+    /// holding the power modes at full power while it plays. Callers probe
+    /// for [`BREATHING`] and check [`Self::is_complete`] first.
     ///
     /// The parameters follow the layout Solaar documents for Breathing:
     /// colour, big-endian period, waveform `0` (the firmware default) and an
@@ -158,8 +166,10 @@ impl RgbEngine {
         let (r, g, b) = color.components();
         let [hi, lo] = period.get().to_be_bytes();
         let params = [r, g, b, hi, lo, 0, FULL_INTENSITY, 0, 0, 0];
-        self.under_control(index, scope, async |_| self.paint(params, scope).await)
-            .await
+        self.under_control(index, PowerModes::Host, scope, async |_| {
+            self.paint(params, scope).await
+        })
+        .await
     }
 
     /// Paint a `0x8081` frame under software control. Per-key paint is a
@@ -175,7 +185,7 @@ impl RgbEngine {
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         paint: impl AsyncFn() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |fresh| {
+        self.under_control(index, PowerModes::Firmware, scope, async |fresh| {
             self.paint_statics(color, scope).await?;
             paint().await?;
             if fresh {
@@ -197,7 +207,7 @@ impl RgbEngine {
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |_| {
+        self.under_control(index, PowerModes::Firmware, scope, async |_| {
             self.paint_statics(base, scope).await?;
             body().await
         })
@@ -239,12 +249,14 @@ impl RgbEngine {
         scope.check()
     }
 
-    /// Snapshot the control flags, claim every cluster, run `body`, and on any
-    /// failure restore the snapshot. `body` learns whether this claim took
-    /// control from the firmware rather than finding it already held.
+    /// Snapshot the control flags, claim every cluster with the power modes
+    /// left to `power`, run `body`, and on any failure restore the snapshot.
+    /// `body` learns whether this claim took control from the firmware rather
+    /// than finding it already held.
     async fn under_control(
         &self,
         index: u8,
+        power: PowerModes,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce(bool) -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -258,14 +270,29 @@ impl RgbEngine {
         // Recovery is owed from BEFORE sending the claim: losing its reply does
         // not mean firmware ignored it. The owner retains this future until all
         // submitted native writes and any compensation finish; no async Drop task.
+        let claim = match power {
+            PowerModes::Firmware => {
+                previous.control.difference(SwControlFlags::POWER_MODES)
+                    | SwControlFlags::ALL_CLUSTERS
+            }
+            PowerModes::Host => {
+                previous.control | SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES
+            }
+        };
         let result = async {
             feature
-                .set_sw_control(
-                    previous.control | SwControlFlags::ALL_CLUSTERS,
-                    previous.events,
-                )
+                .set_sw_control(claim, previous.events)
                 .await
                 .map_err(classify)?;
+            if power == PowerModes::Host {
+                // Keys asleep at the claim would stay asleep: the firmware no
+                // longer wakes them. A device that refuses still plays the
+                // effect while it is awake.
+                scope.check()?;
+                if let Err(error) = feature.set_power_mode(RgbPowerMode::FullRgb).await {
+                    debug!(index, ?error, "could not wake the keys for the effect");
+                }
+            }
             body(fresh).await?;
             scope.check()
         }
@@ -300,6 +327,15 @@ impl RgbEngine {
             device: self.unit,
         })
     }
+}
+
+/// Who switches the RGB power modes while a write's effect shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerModes {
+    /// The firmware, which dims and wakes the keys with activity.
+    Firmware,
+    /// This host, which holds the keys at full power.
+    Host,
 }
 
 /// Return the cluster control in `lease` to the firmware. Clears only

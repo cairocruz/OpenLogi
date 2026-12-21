@@ -39,8 +39,14 @@ async fn device(
 
 // Nonzero pre-existing control/event flags catch restoring zero, clearing
 // unrelated bits on claim, or mistakenly treating the claim as the snapshot.
+// The snapshot holds the power modes (0x02): a steady colour hands them to
+// the firmware, and an animation keeps them.
 const PREVIOUS: [u8; 3] = [1, 0x82, 0x45];
-const CLAIM: [u8; 3] = [1, 0x83, 0x45];
+const CLAIM: [u8; 3] = [1, 0x81, 0x45];
+const ANIMATION_CLAIM: [u8; 3] = [1, 0x83, 0x45];
+/// The control flags of a device whose clusters were already claimed over
+/// [`PREVIOUS`].
+const HELD: u8 = 0x83;
 
 fn is_control(request: &[u8], payload: [u8; 3]) -> bool {
     request[2] == 8 && request[3] >> 4 == 5 && request[4..7] == payload
@@ -225,7 +231,7 @@ async fn rgb_per_key_paints_under_a_compensated_claim_with_a_static_base() {
 async fn rgb_per_key_under_held_control_paints_once() {
     let (shared, handle) = device(held(partial(false))).await;
     let lease = write().apply_on(&shared, || false, || true).await.unwrap();
-    assert_eq!(lease, Some(self::lease(CLAIM[1], Some(UNIT))));
+    assert_eq!(lease, Some(self::lease(HELD, Some(UNIT))));
     let reports = handle.written_reports();
     assert_eq!(control_writes(&reports), [CLAIM.as_slice()]);
     assert_eq!(reports.iter().filter(|r| is_paint(r)).count(), 1);
@@ -366,7 +372,7 @@ async fn rgb_release_clears_only_cluster_control_and_keeps_the_events() {
             .unwrap()
             .unwrap();
         // Every write identifies the device, held control or not.
-        let previous = if already_held { CLAIM[1] } else { PREVIOUS[1] };
+        let previous = if already_held { HELD } else { PREVIOUS[1] };
         assert_eq!(lease, self::lease(previous, Some(UNIT)));
 
         release_rgb_control(&shared, lease, || true).await.unwrap();
@@ -563,6 +569,7 @@ fn response(request: &[u8]) -> Option<Vec<u8>> {
         }
         // setRgbClusterEffect returns no payload (v4 spec, p. 18).
         (8, 1) => {}
+        (8, 8) => reply[4..7].copy_from_slice(&request[4..7]),
         (7, 0) => {
             if request[5] == 0 {
                 reply[6] = 0b0001_0010;
@@ -609,7 +616,7 @@ async fn rgb_held_writes_identify_the_device_they_reached() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(lease, self::lease(CLAIM[1], Some(OTHER_UNIT)));
+    assert_eq!(lease, self::lease(HELD, Some(OTHER_UNIT)));
     assert_eq!(
         handle
             .written_reports()
@@ -703,6 +710,10 @@ fn breathing(
     }
 }
 
+fn is_full_power(request: &[u8]) -> bool {
+    request[2] == 8 && request[3] >> 4 == 8 && request[4..6] == [1, 1]
+}
+
 fn breathing_write() -> LightingWrite {
     LightingWrite {
         effect: LightEffect::Breathing {
@@ -720,7 +731,21 @@ async fn rgb_breathing_fades_every_cluster_under_one_claim() {
         .await
         .unwrap();
     let reports = handle.written_reports();
-    assert_eq!(control_writes(&reports), [CLAIM.as_slice()]);
+    assert_eq!(
+        control_writes(&reports),
+        [ANIMATION_CLAIM.as_slice()],
+        "an animation holds the power modes"
+    );
+    let claim = reports
+        .iter()
+        .position(|r| is_control(r, ANIMATION_CLAIM))
+        .unwrap();
+    let wake = reports.iter().position(|r| is_full_power(r)).unwrap();
+    let first_effect = reports.iter().position(|r| is_effect(r)).unwrap();
+    assert!(
+        claim < wake && wake < first_effect,
+        "the keys are woken under the claim, before the effect"
+    );
     let effects: Vec<_> = reports.iter().filter(|r| is_effect(r)).collect();
     assert_eq!(
         effects.len(),
@@ -758,4 +783,18 @@ async fn rgb_breathing_without_the_effect_shows_the_colour_steady() {
         assert_eq!(&report[4..6], &[cluster, effect], "each cluster's Static");
         assert_eq!(&report[6..16], &[0x17, 0x82, 0xc4, 0, 0, 0, 0, 0, 0, 0]);
     }
+}
+
+#[tokio::test]
+async fn rgb_a_steady_colour_hands_the_power_modes_back_to_the_firmware() {
+    // The clusters and the power modes are held, as an animation leaves them.
+    let (shared, handle) = device(held(response)).await;
+    let lease = write().apply_on(&shared, || false, || true).await.unwrap();
+    assert_eq!(lease, Some(self::lease(HELD, Some(UNIT))));
+    let reports = handle.written_reports();
+    assert_eq!(control_writes(&reports), [CLAIM.as_slice()]);
+    assert!(
+        !reports.iter().any(|r| is_full_power(r)),
+        "the firmware wakes and dims the keys again"
+    );
 }
