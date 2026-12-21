@@ -350,6 +350,16 @@ impl Agent for TestAgent {
         unreachable!("profile capture must not drive the Actions Ring")
     }
 
+    async fn claude_hook(
+        self,
+        _: TarpcContext,
+        _session: String,
+        _event: openlogi_ipc::ClaudeHookEvent,
+        _at_ms: u64,
+    ) {
+        unreachable!("profile capture must not report Claude Code hooks")
+    }
+
     async fn action_ring_activate(
         self,
         _: TarpcContext,

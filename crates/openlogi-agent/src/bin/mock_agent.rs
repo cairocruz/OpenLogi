@@ -74,9 +74,9 @@ use openlogi_hid::{
 use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, HapticCue, Identity,
-    InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, NoticeKind,
+    BacklightObservation, ClaudeHookEvent, ClientKind, ConfigReloadError, FlowIdentity,
+    FlowPairTarget, FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, HapticCue,
+    Identity, InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, NoticeKind,
     NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, PairingCommandError,
     PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
@@ -1631,6 +1631,9 @@ impl Agent for MockAgent {
         _item: u8,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
+    }
+
+    async fn claude_hook(self, _: Context, _session: String, _event: ClaudeHookEvent, _at_ms: u64) {
     }
 }
 

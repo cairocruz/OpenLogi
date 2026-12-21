@@ -20,8 +20,8 @@ use openlogi_core::binding::{
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
-    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
-    MouseProfileTarget, canonical_device_key,
+    AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings, Lighting,
+    LightingTheme, MouseProfileTarget, canonical_device_key,
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
@@ -1937,6 +1937,25 @@ impl Orchestrator {
     /// short link-race one, not the boot ladder.
     pub fn reapply_reconnected_on_next_refresh(&mut self) {
         self.forced_reapply = self.forced_reapply.device_reconnected();
+    }
+
+    /// The online devices whose lighting follows Claude Code, each with the
+    /// lighting it is set to: where a new look of the theme is written.
+    #[must_use]
+    pub fn claude_lighting_targets(&self) -> Vec<(DeviceRoute, Lighting)> {
+        self.devices
+            .iter()
+            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter_map(|dev| {
+                let route = dev.route.clone()?;
+                let lighting = self
+                    .config
+                    .devices
+                    .get(dev.config_key.as_str())?
+                    .effective_lighting(&stable_id(dev).route_key())?;
+                (lighting.theme == LightingTheme::Claude).then(|| (route, lighting.clone()))
+            })
+            .collect()
     }
 
     /// Push the persisted volatile settings (lighting, sensor DPI, SmartShift,

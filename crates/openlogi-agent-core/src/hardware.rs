@@ -22,9 +22,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use openlogi_core::config::Lighting;
+use openlogi_core::config::{Lighting, LightingTheme};
 #[cfg(test)]
 use openlogi_hid::DisableKeysMask;
 use openlogi_hid::{
@@ -475,6 +475,8 @@ impl DeviceOp {
     /// Own the whole lighting transaction outside the requester runtime. The
     /// worker leases and resolves AFTER obtaining its lighting route lock and
     /// retains that lease through any RGB rollback after requester cancellation.
+    /// It also resolves what to show only then ([`lighting_write`]), so of
+    /// queued writes for a theme the last one shows the theme's current look.
     /// A write that leaves `0x8071` software control held records its lease,
     /// bound to the connection it went through, which
     /// [`crate::orchestrator::SharedHandles::release_rgb_control`] hands back
@@ -495,12 +497,7 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
-        let (r, g, b) = lighting_rgb(lighting);
-        let write = openlogi_hid::write::LightingWrite {
-            method: openlogi_hid::LightingMethod::Auto,
-            color: openlogi_core::color::Rgb::new(r, g, b),
-            effect: openlogi_hid::write::LightEffect::Fixed,
-        };
+        let lighting = lighting.clone();
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
                 .await
@@ -511,7 +508,7 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = write
+            let lease = lighting_write(&lighting, Instant::now())
                 .apply_on(
                     &channel,
                     || cancel.is_cancelled(),
@@ -1739,13 +1736,44 @@ pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
 /// colour scaled by brightness, or black when lighting is off.
 #[must_use]
 pub fn lighting_rgb(lighting: &Lighting) -> (u8, u8, u8) {
+    lit(lighting.color, lighting)
+}
+
+/// `color` as `lighting` shows it: scaled by its brightness, or black when
+/// the lighting is off.
+fn lit(color: openlogi_core::color::Rgb, lighting: &Lighting) -> (u8, u8, u8) {
     if !lighting.enabled {
         return (0, 0, 0);
     }
-    let (r, g, b) = lighting.color.components();
+    let (r, g, b) = color.components();
     let scale =
         |c: u8| u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c);
     (scale(r), scale(g), scale(b))
+}
+
+/// The write that shows `lighting` at `now`: its colour, or the look of its
+/// theme, lit at its brightness. Lighting that is off is written black and
+/// steady.
+#[must_use]
+pub fn lighting_write(lighting: &Lighting, now: Instant) -> openlogi_hid::write::LightingWrite {
+    use openlogi_hid::write::LightEffect;
+    let (color, effect) = match lighting.theme {
+        LightingTheme::Fixed => (lighting.color, LightEffect::Fixed),
+        LightingTheme::Claude => {
+            let look = crate::claude_lights::CLAUDE_LIGHTS.look(now);
+            (look.color(), look.effect())
+        }
+    };
+    let (r, g, b) = lit(color, lighting);
+    openlogi_hid::write::LightingWrite {
+        method: openlogi_hid::LightingMethod::Auto,
+        color: openlogi_core::color::Rgb::new(r, g, b),
+        effect: if lighting.enabled {
+            effect
+        } else {
+            LightEffect::Fixed
+        },
+    }
 }
 
 /// Bound any single HID++ call by [`WRITE_TIMEOUT`] so an asleep / unresponsive

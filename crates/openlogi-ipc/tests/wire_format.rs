@@ -56,13 +56,13 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
-    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, HapticCue, Identity, InventoryHealth, LockKeyChange,
-    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
-    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
+    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClaudeHookEvent,
+    ClientKind, ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget,
+    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
+    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, HapticCue, Identity, InventoryHealth,
+    LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
+    Observation, ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
+    PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
     VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
@@ -541,6 +541,26 @@ fn developer_icons_follow_the_channel_icons() {
 fn haptic_cue() {
     assert_wire(&HapticCue::Confirm, "00");
     assert_wire(&HapticCue::Tick, "01");
+}
+
+#[test]
+fn claude_hook_event() {
+    assert_wire(&ClaudeHookEvent::SessionStart, "00");
+    assert_wire(&ClaudeHookEvent::Prompt, "01");
+    assert_wire(&ClaudeHookEvent::Permission, "02");
+    assert_wire(&ClaudeHookEvent::ToolDone, "03");
+    assert_wire(&ClaudeHookEvent::Stop, "04");
+    assert_wire(&ClaudeHookEvent::Failure, "05");
+    assert_wire(&ClaudeHookEvent::Idle, "06");
+    assert_wire(&ClaudeHookEvent::SessionEnd, "07");
+    assert_wire(
+        &AgentRequest::ClaudeHook {
+            session: "s1".into(),
+            event: ClaudeHookEvent::Stop,
+            at_ms: 1_000,
+        },
+        "3d02733104fbe803",
+    );
 }
 
 /// The agent identity is frozen: a helper from any build has to be able to

@@ -202,7 +202,8 @@ pub use succession::Identity;
 ///      appended.
 /// v49: [`ActionRingPresentation`] gains the picture file `image`.
 /// v50: `Lighting::theme` appended, with `LightingTheme` — what an RGB
-///      keyboard's keys show.
+///      keyboard's keys show. [`Agent::claude_hook`] and [`ClaudeHookEvent`]
+///      appended — Claude Code's hooks driving keyboards on that theme.
 pub const PROTOCOL_VERSION: u32 = 50;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -988,6 +989,32 @@ pub enum HapticCue {
     Tick,
 }
 
+/// One Claude Code hook event, as `openlogi claude-hook` passes it on to
+/// keyboards set to the Claude Code lighting theme.
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaudeHookEvent {
+    /// A session began or resumed (`SessionStart`).
+    SessionStart,
+    /// A prompt was submitted (`UserPromptSubmit`): Claude is at work.
+    Prompt,
+    /// A tool call waits for a permission decision (`PermissionRequest`).
+    Permission,
+    /// A tool call finished (`PostToolUse`, `PostToolUseFailure`): Claude is
+    /// at work again, past any permission it asked for.
+    ToolDone,
+    /// Claude finished responding (`Stop`).
+    Stop,
+    /// The turn ended on an API error (`StopFailure`).
+    Failure,
+    /// The turn was interrupted (`Interrupt`), or the prompt has waited for
+    /// the user (`Notification` of type `idle_prompt`).
+    Idle,
+    /// The session ended (`SessionEnd`).
+    SessionEnd,
+}
+
 #[tarpc::service]
 pub trait Agent {
     /// Wire-protocol version, for the connect handshake.
@@ -1305,4 +1332,10 @@ pub trait Agent {
         slot: ActionRingSlot,
         item: u8,
     ) -> Result<(), ActionRingCommandError>;
+    /// Pass on `event` from Claude Code session `session`, stamped `at_ms`
+    /// (milliseconds since the Unix epoch, when the hook ran). Keyboards on
+    /// the Claude Code lighting theme show the state it leaves. Hooks run in
+    /// the background and can arrive out of order, so an event older than
+    /// its session's latest changes nothing.
+    async fn claude_hook(session: String, event: ClaudeHookEvent, at_ms: u64);
 }

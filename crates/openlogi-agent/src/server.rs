@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use openlogi_agent_core::action_ring::{ActionRingActivation, ActionRingManager};
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
+use openlogi_agent_core::claude_lights::{CLAUDE_LIGHTS, ClaudeLook};
 use openlogi_agent_core::event_monitor::SharedEventMonitor;
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
@@ -31,10 +32,10 @@ use openlogi_hid::{
 use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, HapticCue, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    BacklightObservation, ClaudeHookEvent, ClientKind, ConfigReloadError, FlowIdentity,
+    FlowPairTarget, FlowPairingCommandError, Generation, HapticCue, Identity, LockKeyObservation,
+    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
+    PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
 };
 use succession::Compat;
 
@@ -159,6 +160,41 @@ impl AgentServer {
                 })
             }
         }
+    }
+
+    /// Write `look`, a new look of the Claude Code theme, to every online
+    /// keyboard on the theme. Each write resolves the look again when it
+    /// runs, so a write queued behind a newer one cannot outlast it.
+    async fn paint_claude_look(&self, look: Option<ClaudeLook>) {
+        let Some(look) = look else {
+            return;
+        };
+        let targets = self.orchestrator.lock().await.claude_lighting_targets();
+        debug!(?look, keyboards = targets.len(), "Claude Code look");
+        for (route, lighting) in targets {
+            openlogi_agent_core::hardware::set_lighting_in_background(
+                self.shared.device(&route),
+                &lighting,
+            );
+        }
+    }
+
+    /// Repaint at `at`, when the theme's look changes without a hook (a
+    /// finished turn's flash ending, a stale session expiring), and at each
+    /// change it leads to after that.
+    fn wake_claude_lights(&self, mut at: Instant) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                let repaint = CLAUDE_LIGHTS.wake(at, Instant::now());
+                server.paint_claude_look(repaint.look).await;
+                match repaint.wake_at {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+        });
     }
 }
 
@@ -644,6 +680,15 @@ impl Agent for AgentServer {
         let activation = self.action_ring.activate_item(session_id, slot, item)?;
         run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
         Ok(())
+    }
+
+    async fn claude_hook(self, _: Context, session: String, event: ClaudeHookEvent, at_ms: u64) {
+        debug!(?event, "claude_hook");
+        let repaint = CLAUDE_LIGHTS.report(&session, event, at_ms, Instant::now());
+        self.paint_claude_look(repaint.look).await;
+        if let Some(at) = repaint.wake_at {
+            self.wake_claude_lights(at);
+        }
     }
 }
 

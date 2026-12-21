@@ -1,0 +1,267 @@
+use std::time::{Duration, Instant};
+
+use openlogi_hid::write::LightEffect;
+use openlogi_ipc::ClaudeHookEvent::{
+    self, Failure, Idle, Permission, Prompt, SessionEnd, SessionStart, Stop, ToolDone,
+};
+
+use super::{
+    ASKING_FOR, ClaudeLights, ClaudeLook, ClaudeSessions, FAILED_FOR, FINISHED_FOR, FORGET_AFTER,
+    Repaint, WORKING_FOR,
+};
+
+const MS: Duration = Duration::from_millis(1);
+
+fn sessions(events: &[(&str, ClaudeHookEvent, u64)], now: Instant) -> ClaudeSessions {
+    let mut sessions = ClaudeSessions::default();
+    for &(session, event, at_ms) in events {
+        sessions.report(session, event, at_ms, now);
+    }
+    sessions
+}
+
+#[test]
+fn each_hook_sets_its_look() {
+    let now = Instant::now();
+    for (event, look) in [
+        (SessionStart, ClaudeLook::Resting),
+        (Prompt, ClaudeLook::Working),
+        (Permission, ClaudeLook::Asking),
+        (ToolDone, ClaudeLook::Working),
+        (Stop, ClaudeLook::Finished),
+        (Failure, ClaudeLook::Failed),
+        (Idle, ClaudeLook::Resting),
+        (SessionEnd, ClaudeLook::Resting),
+    ] {
+        assert_eq!(
+            sessions(&[("a", event, 1)], now).look(now),
+            look,
+            "{event:?}"
+        );
+    }
+    assert_eq!(ClaudeSessions::default().look(now), ClaudeLook::Resting);
+}
+
+/// Every look, just before and exactly at the moment it would end.
+#[test]
+fn each_look_lasts_its_own_time() {
+    for (look, lasts) in [
+        (ClaudeLook::Working, Some(WORKING_FOR)),
+        (ClaudeLook::Asking, Some(ASKING_FOR)),
+        (ClaudeLook::Finished, Some(FINISHED_FOR)),
+        (ClaudeLook::Failed, Some(FAILED_FOR)),
+        (ClaudeLook::Resting, None),
+    ] {
+        match lasts {
+            Some(lasts) => {
+                assert_eq!(
+                    look.after(lasts.saturating_sub(MS)),
+                    look,
+                    "{look:?} before it ends"
+                );
+                assert_eq!(
+                    look.after(lasts),
+                    ClaudeLook::Resting,
+                    "{look:?} at its end"
+                );
+            }
+            None => assert_eq!(look.after(FORGET_AFTER), look, "{look:?} for good"),
+        }
+    }
+}
+
+#[test]
+fn a_permission_answered_returns_to_work_and_the_turn_flashes_green() {
+    let now = Instant::now();
+    let mut sessions = ClaudeSessions::default();
+    sessions.report("a", Prompt, 1, now);
+    sessions.report("a", Permission, 2, now);
+    assert_eq!(sessions.look(now), ClaudeLook::Asking);
+    sessions.report("a", ToolDone, 3, now);
+    assert_eq!(sessions.look(now), ClaudeLook::Working);
+    sessions.report("a", Stop, 4, now);
+    assert_eq!(sessions.look(now), ClaudeLook::Finished);
+    assert_eq!(sessions.changes_at(now), Some(now + FINISHED_FOR));
+    assert_eq!(sessions.look(now + FINISHED_FOR), ClaudeLook::Resting);
+    assert_eq!(sessions.changes_at(now + FINISHED_FOR), None);
+}
+
+/// Hooks run in the background, so a later hook's process can reach the
+/// agent first.
+#[test]
+fn a_hook_that_arrives_late_changes_nothing() {
+    let now = Instant::now();
+    let mut sessions = ClaudeSessions::default();
+    sessions.report("a", Prompt, 20, now);
+    sessions.report("a", Stop, 10, now);
+    assert_eq!(sessions.look(now), ClaudeLook::Working);
+    sessions.report("a", Permission, 20, now);
+    assert_eq!(
+        sessions.look(now),
+        ClaudeLook::Asking,
+        "two hooks in one millisecond keep the order they arrived in"
+    );
+}
+
+#[test]
+fn an_ended_session_stays_at_rest_against_its_late_hooks() {
+    let now = Instant::now();
+    let mut sessions = ClaudeSessions::default();
+    sessions.report("a", Prompt, 1, now);
+    sessions.report("a", SessionEnd, 5, now);
+    sessions.report("a", ToolDone, 4, now);
+    assert_eq!(sessions.look(now), ClaudeLook::Resting);
+    assert_eq!(sessions.changes_at(now), None);
+}
+
+#[test]
+fn the_most_urgent_session_wins() {
+    let now = Instant::now();
+    let looks = [
+        (Prompt, ClaudeLook::Working),
+        (Stop, ClaudeLook::Finished),
+        (Failure, ClaudeLook::Failed),
+        (Permission, ClaudeLook::Asking),
+    ];
+    for (lower, (lower_event, lower_look)) in looks.iter().enumerate() {
+        for (higher_event, higher_look) in &looks[lower + 1..] {
+            for order in [
+                [("a", *lower_event, 1), ("b", *higher_event, 1)],
+                [("b", *higher_event, 1), ("a", *lower_event, 1)],
+            ] {
+                assert_eq!(
+                    sessions(&order, now).look(now),
+                    *higher_look,
+                    "{higher_look:?} over {lower_look:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_session_shows_again_when_a_more_urgent_one_ends() {
+    let now = Instant::now();
+    let sessions = sessions(&[("a", Prompt, 1), ("b", Stop, 1)], now);
+    assert_eq!(sessions.look(now), ClaudeLook::Finished);
+    assert_eq!(sessions.changes_at(now), Some(now + FINISHED_FOR));
+    let later = now + FINISHED_FOR;
+    assert_eq!(sessions.look(later), ClaudeLook::Working);
+    assert_eq!(sessions.changes_at(later), Some(now + WORKING_FOR));
+}
+
+#[test]
+fn a_session_that_goes_quiet_is_forgotten() {
+    let now = Instant::now();
+    let mut sessions = ClaudeSessions::default();
+    sessions.report("a", SessionStart, 1, now);
+    let later = now + FORGET_AFTER;
+    sessions.report("b", Prompt, 2, later);
+    sessions.report("a", Stop, 0, later);
+    assert_eq!(
+        sessions.look(later),
+        ClaudeLook::Finished,
+        "a forgotten session takes a hook as new, whatever its stamp"
+    );
+}
+
+#[test]
+fn looks_map_to_their_colour_and_effect() {
+    for (look, breathes) in [
+        (ClaudeLook::Resting, false),
+        (ClaudeLook::Working, true),
+        (ClaudeLook::Asking, true),
+        (ClaudeLook::Finished, false),
+        (ClaudeLook::Failed, false),
+    ] {
+        assert_eq!(
+            matches!(look.effect(), LightEffect::Breathing { .. }),
+            breathes,
+            "{look:?}"
+        );
+    }
+    assert_eq!(ClaudeLook::Resting.color(), ClaudeLook::Working.color());
+    let (
+        LightEffect::Breathing { period_ms: working },
+        LightEffect::Breathing { period_ms: asking },
+    ) = (ClaudeLook::Working.effect(), ClaudeLook::Asking.effect())
+    else {
+        panic!("both breathe");
+    };
+    assert!(asking < working, "a question fades faster than work");
+}
+
+#[test]
+fn the_keyboards_are_repainted_only_when_the_look_changes() {
+    let lights = ClaudeLights::default();
+    let now = Instant::now();
+    assert_eq!(
+        lights.report("a", Prompt, 1, now),
+        Repaint {
+            look: Some(ClaudeLook::Working),
+            wake_at: Some(now + WORKING_FOR),
+        }
+    );
+    assert_eq!(
+        lights.report("a", ToolDone, 2, now),
+        Repaint {
+            look: None,
+            wake_at: None,
+        },
+        "the same look, and its wake is already owed"
+    );
+    assert_eq!(lights.look(now), ClaudeLook::Working);
+}
+
+#[test]
+fn an_earlier_wake_is_asked_for_and_a_later_one_comes_from_the_wake() {
+    let lights = ClaudeLights::default();
+    let now = Instant::now();
+    let working = lights.report("a", Prompt, 1, now).wake_at.unwrap();
+    let finished = lights.report("b", Stop, 1, now);
+    assert_eq!(
+        finished,
+        Repaint {
+            look: Some(ClaudeLook::Finished),
+            wake_at: Some(now + FINISHED_FOR),
+        }
+    );
+    let at = now + FINISHED_FOR;
+    assert_eq!(
+        lights.wake(at, at),
+        Repaint {
+            look: Some(ClaudeLook::Working),
+            wake_at: Some(working),
+        },
+        "the wake for the finished turn asks again for the working one"
+    );
+    assert_eq!(
+        lights.wake(working, working),
+        Repaint {
+            look: Some(ClaudeLook::Resting),
+            wake_at: None,
+        }
+    );
+}
+
+#[test]
+fn a_wake_after_the_session_moved_on_only_asks_for_the_next_one() {
+    let lights = ClaudeLights::default();
+    let now = Instant::now();
+    let wake = lights.report("a", Stop, 1, now).wake_at.unwrap();
+    assert_eq!(
+        lights.report("a", Prompt, 2, now),
+        Repaint {
+            look: Some(ClaudeLook::Working),
+            wake_at: None,
+        },
+        "the earlier wake is still owed"
+    );
+    assert_eq!(
+        lights.wake(wake, wake),
+        Repaint {
+            look: None,
+            wake_at: Some(now + WORKING_FOR),
+        }
+    );
+}
