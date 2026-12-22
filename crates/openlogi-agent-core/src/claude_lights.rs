@@ -1,5 +1,5 @@
 //! The Claude Code lighting theme: what Claude Code's hooks report, folded
-//! into the one look every keyboard on the theme shows.
+//! into the one look every keyboard on the theme shows over its own lighting.
 //!
 //! Hooks reach the agent through `openlogi claude-hook` and
 //! [`ClaudeLights::report`]. Several sessions can run at once (a terminal, an
@@ -19,7 +19,7 @@ use openlogi_ipc::ClaudeHookEvent;
 #[cfg(test)]
 mod tests;
 
-/// Claude's terracotta, at rest and while it works.
+/// Claude's terracotta, while it works.
 const TERRACOTTA: Rgb = Rgb::new(0xd9, 0x77, 0x57);
 /// Waiting for a permission decision.
 const AMBER: Rgb = Rgb::new(0xf5, 0xa5, 0x24);
@@ -57,7 +57,7 @@ const fn period(ms: u16) -> NonZeroU16 {
 /// What keyboards on the Claude Code theme show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaudeLook {
-    /// Waiting for the user: terracotta, steady.
+    /// Waiting for the user: nothing over the keyboard's own lighting.
     Resting,
     /// Working on a prompt: terracotta, fading slowly.
     Working,
@@ -70,28 +70,26 @@ pub enum ClaudeLook {
 }
 
 impl ClaudeLook {
-    /// The look's colour, before brightness.
+    /// The colour the look shows, before brightness, and how: `None` at
+    /// rest, when the keys show their own lighting instead.
     #[must_use]
-    pub const fn color(self) -> Rgb {
+    pub const fn shown(self) -> Option<(Rgb, LightEffect)> {
         match self {
-            Self::Resting | Self::Working => TERRACOTTA,
-            Self::Asking => AMBER,
-            Self::Finished => GREEN,
-            Self::Failed => RED,
-        }
-    }
-
-    /// How the colour shows.
-    #[must_use]
-    pub const fn effect(self) -> LightEffect {
-        match self {
-            Self::Working => LightEffect::Breathing {
-                period_ms: WORKING_PERIOD,
-            },
-            Self::Asking => LightEffect::Breathing {
-                period_ms: ASKING_PERIOD,
-            },
-            Self::Resting | Self::Finished | Self::Failed => LightEffect::Fixed,
+            Self::Resting => None,
+            Self::Working => Some((
+                TERRACOTTA,
+                LightEffect::Breathing {
+                    period_ms: WORKING_PERIOD,
+                },
+            )),
+            Self::Asking => Some((
+                AMBER,
+                LightEffect::Breathing {
+                    period_ms: ASKING_PERIOD,
+                },
+            )),
+            Self::Finished => Some((GREEN, LightEffect::Fixed)),
+            Self::Failed => Some((RED, LightEffect::Fixed)),
         }
     }
 

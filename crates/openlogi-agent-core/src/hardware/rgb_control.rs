@@ -138,6 +138,17 @@ impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
     }
 }
 
+impl<B, L> WriteTicket<'_, B, L> {
+    /// Remove and return the lease held for `route`, to hand it back now
+    /// rather than at exit; the next write to the route records a new one.
+    pub(crate) fn take(&self, route: &DeviceRoute) -> Option<(B, L)> {
+        self.leases
+            .lock()
+            .remove(&route.to_string())
+            .map(|held| (held.binding, held.lease))
+    }
+}
+
 impl<B, L> Drop for WriteTicket<'_, B, L> {
     fn drop(&mut self) {
         self.leases.gate.send_modify(|gate| gate.in_flight -= 1);
@@ -212,6 +223,29 @@ mod tests {
 
         let closed = leases.close(Instant::now()).await;
         assert_eq!(closed, [(route(1), 1, Lease(0x80, Some(9)))]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_taken_for_a_hand_back_is_gone_until_the_next_claim() {
+        let leases = Leases::default();
+        record(&leases, 1, 1, Lease(0x82, Some(7)));
+        record(&leases, 2, 1, Lease(0x84, None));
+
+        let ticket = leases.admit().unwrap();
+        assert_eq!(ticket.take(&route(1)), Some((1, Lease(0x82, Some(7)))));
+        assert_eq!(ticket.take(&route(1)), None, "handed back once");
+        drop(ticket);
+
+        // The next claim on the route knows the flags from before it again.
+        record(&leases, 1, 1, Lease(0x80, Some(7)));
+        let closed = sorted(leases.close(Instant::now()).await);
+        assert_eq!(
+            closed,
+            [
+                (route(1), 1, Lease(0x80, Some(7))),
+                (route(2), 1, Lease(0x84, None))
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

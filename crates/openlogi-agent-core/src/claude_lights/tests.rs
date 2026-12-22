@@ -166,29 +166,29 @@ fn a_session_that_goes_quiet_is_forgotten() {
 }
 
 #[test]
-fn looks_map_to_their_colour_and_effect() {
+fn only_an_active_look_shows_over_the_keys() {
+    assert_eq!(ClaudeLook::Resting.shown(), None);
     for (look, breathes) in [
-        (ClaudeLook::Resting, false),
         (ClaudeLook::Working, true),
         (ClaudeLook::Asking, true),
         (ClaudeLook::Finished, false),
         (ClaudeLook::Failed, false),
     ] {
+        let (_, effect) = look.shown().expect("an active look shows");
         assert_eq!(
-            matches!(look.effect(), LightEffect::Breathing { .. }),
+            matches!(effect, LightEffect::Breathing { .. }),
             breathes,
             "{look:?}"
         );
     }
-    assert_eq!(ClaudeLook::Resting.color(), ClaudeLook::Working.color());
-    let (
-        LightEffect::Breathing { period_ms: working },
-        LightEffect::Breathing { period_ms: asking },
-    ) = (ClaudeLook::Working.effect(), ClaudeLook::Asking.effect())
-    else {
-        panic!("both breathe");
+    let breathing = |look: ClaudeLook| match look.shown() {
+        Some((_, LightEffect::Breathing { period_ms })) => period_ms,
+        other => panic!("{look:?} breathes, not {other:?}"),
     };
-    assert!(asking < working, "a question fades faster than work");
+    assert!(
+        breathing(ClaudeLook::Asking) < breathing(ClaudeLook::Working),
+        "a question fades faster than work"
+    );
 }
 
 #[test]

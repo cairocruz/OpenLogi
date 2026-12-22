@@ -475,8 +475,11 @@ impl DeviceOp {
     /// Own the whole lighting transaction outside the requester runtime. The
     /// worker leases and resolves AFTER obtaining its lighting route lock and
     /// retains that lease through any RGB rollback after requester cancellation.
-    /// It also resolves what to show only then ([`lighting_write`]), so of
+    /// It also resolves what to show only then ([`lighting_action`]), so of
     /// queued writes for a theme the last one shows the theme's current look.
+    /// A hand-back releases the lease the session holds for the route, if
+    /// any, so the keys return to their own lighting; a later write claims
+    /// afresh.
     /// A write that leaves `0x8071` software control held records its lease,
     /// bound to the connection it went through, which
     /// [`crate::orchestrator::SharedHandles::release_rgb_control`] hands back
@@ -507,8 +510,26 @@ impl DeviceOp {
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }
+            let write = match lighting_action(&lighting, Instant::now()) {
+                LightingAction::Show(write) => write,
+                LightingAction::HandBack => {
+                    // Never claimed this session: the keys already show their
+                    // own lighting.
+                    let Some((connection, lease)) = ticket.take(&route) else {
+                        return Ok(());
+                    };
+                    let channel = connection
+                        .upgrade()
+                        .filter(|channel| registry.is_current(channel))
+                        .ok_or(WriteError::DeviceNotFound)?;
+                    return openlogi_hid::write::release_rgb_control(&channel, lease, || {
+                        device_io.allows_io() && registry.is_current(&channel)
+                    })
+                    .await;
+                }
+            };
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = lighting_write(&lighting, Instant::now())
+            let lease = write
                 .apply_on(
                     &channel,
                     || cancel.is_cancelled(),
@@ -1751,29 +1772,70 @@ fn lit(color: openlogi_core::color::Rgb, lighting: &Lighting) -> (u8, u8, u8) {
     (scale(r), scale(g), scale(b))
 }
 
-/// The write that shows `lighting` at `now`: its colour, or the look of its
-/// theme, lit at its brightness. Lighting that is off is written black and
-/// steady.
+/// What a lighting job does to show a [`Lighting`].
+#[derive(Clone, Copy)]
+pub enum LightingAction {
+    /// Write this.
+    Show(openlogi_hid::write::LightingWrite),
+    /// Hand the keys back to the keyboard's own lighting.
+    HandBack,
+}
+
+/// What shows `lighting` at `now`: Claude Code's look while it is active, on
+/// the Claude Code theme, and otherwise the lighting's own effect, lit at its
+/// brightness. Lighting that is off is written black and steady.
 #[must_use]
-pub fn lighting_write(lighting: &Lighting, now: Instant) -> openlogi_hid::write::LightingWrite {
+pub fn lighting_action(lighting: &Lighting, now: Instant) -> LightingAction {
+    use openlogi_core::config::LightingEffect;
     use openlogi_hid::write::LightEffect;
-    let (color, effect) = match lighting.theme {
-        LightingTheme::Fixed => (lighting.color, LightEffect::Fixed),
-        LightingTheme::Claude => {
-            let look = crate::claude_lights::CLAUDE_LIGHTS.look(now);
-            (look.color(), look.effect())
-        }
+    let show = |color, effect| {
+        let (r, g, b) = lit(color, lighting);
+        LightingAction::Show(openlogi_hid::write::LightingWrite {
+            method: openlogi_hid::LightingMethod::Auto,
+            color: openlogi_core::color::Rgb::new(r, g, b),
+            effect,
+        })
     };
-    let (r, g, b) = lit(color, lighting);
-    openlogi_hid::write::LightingWrite {
-        method: openlogi_hid::LightingMethod::Auto,
-        color: openlogi_core::color::Rgb::new(r, g, b),
-        effect: if lighting.enabled {
-            effect
-        } else {
-            LightEffect::Fixed
-        },
+    if !lighting.enabled {
+        return show(lighting.color, LightEffect::Fixed);
     }
+    let claude = match lighting.theme {
+        LightingTheme::Fixed => None,
+        LightingTheme::Claude => crate::claude_lights::CLAUDE_LIGHTS.look(now).shown(),
+    };
+    if let Some((color, effect)) = claude {
+        return show(color, effect);
+    }
+    let speed = lighting.speed;
+    let brightness = lighting.brightness;
+    let effect = match lighting.effect {
+        LightingEffect::Onboard => return LightingAction::HandBack,
+        LightingEffect::Fixed => LightEffect::Fixed,
+        LightingEffect::Breathing => LightEffect::Breathing {
+            period_ms: period(speed, 8000, 1000),
+        },
+        LightingEffect::Cycle => LightEffect::Cycle {
+            period_ms: period(speed, 20_000, 2000),
+            brightness,
+        },
+        LightingEffect::Wave => LightEffect::Wave {
+            period_ms: period(speed, 10_000, 1000),
+            brightness,
+        },
+        LightingEffect::Ripple => LightEffect::Ripple,
+    };
+    show(lighting.color, effect)
+}
+
+/// One full round of an animated effect at `speed` percent, from `slowest`
+/// milliseconds at `1` to `fastest` at `100`.
+fn period(speed: u8, slowest: u16, fastest: u16) -> std::num::NonZeroU16 {
+    let step = u32::from(speed.clamp(1, 100) - 1);
+    let ms = u32::from(slowest) - u32::from(slowest - fastest) * step / 99;
+    u16::try_from(ms)
+        .ok()
+        .and_then(std::num::NonZeroU16::new)
+        .unwrap_or(std::num::NonZeroU16::MIN)
 }
 
 /// Bound any single HID++ call by [`WRITE_TIMEOUT`] so an asleep / unresponsive
@@ -1795,7 +1857,94 @@ mod tests {
 
     use super::*;
     use crate::capture_plan::CapturePublication;
+    use openlogi_core::config::LightingEffect;
     use openlogi_hid::device_io_channel;
+    use openlogi_hid::write::LightEffect;
+
+    fn shown(lighting: &Lighting) -> Option<(openlogi_core::color::Rgb, LightEffect)> {
+        match lighting_action(lighting, Instant::now()) {
+            LightingAction::Show(write) => Some((write.color, write.effect)),
+            LightingAction::HandBack => None,
+        }
+    }
+
+    #[test]
+    fn each_effect_shows_its_own_way_and_the_keyboards_own_is_handed_back() {
+        let lit = |effect, speed| Lighting {
+            color: "804020".parse().unwrap(),
+            brightness: 50,
+            effect,
+            speed,
+            ..Lighting::default()
+        };
+        let half = openlogi_core::color::Rgb::new(0x40, 0x20, 0x10);
+        let ms = |ms| std::num::NonZeroU16::new(ms).unwrap();
+        for (effect, speed, expected) in [
+            (LightingEffect::Fixed, 50, Some((half, LightEffect::Fixed))),
+            (
+                LightingEffect::Breathing,
+                1,
+                Some((
+                    half,
+                    LightEffect::Breathing {
+                        period_ms: ms(8000),
+                    },
+                )),
+            ),
+            (
+                LightingEffect::Cycle,
+                100,
+                Some((
+                    half,
+                    LightEffect::Cycle {
+                        period_ms: ms(2000),
+                        brightness: 50,
+                    },
+                )),
+            ),
+            (
+                LightingEffect::Wave,
+                1,
+                Some((
+                    half,
+                    LightEffect::Wave {
+                        period_ms: ms(10_000),
+                        brightness: 50,
+                    },
+                )),
+            ),
+            (
+                LightingEffect::Ripple,
+                50,
+                Some((half, LightEffect::Ripple)),
+            ),
+            (LightingEffect::Onboard, 50, None),
+        ] {
+            assert_eq!(shown(&lit(effect, speed)), expected, "{effect:?}");
+        }
+    }
+
+    #[test]
+    fn lighting_that_is_off_is_written_black_whatever_its_effect() {
+        let off = Lighting {
+            enabled: false,
+            effect: LightingEffect::Onboard,
+            ..Lighting::default()
+        };
+        assert_eq!(
+            shown(&off),
+            Some((openlogi_core::color::Rgb::new(0, 0, 0), LightEffect::Fixed))
+        );
+    }
+
+    #[test]
+    fn speed_runs_from_the_slowest_round_to_the_fastest() {
+        assert_eq!(period(1, 8000, 1000).get(), 8000);
+        assert_eq!(period(100, 8000, 1000).get(), 1000);
+        let middle = period(50, 8000, 1000).get();
+        assert!((4000..5000).contains(&middle), "{middle}");
+        assert!(period(80, 8000, 1000) < period(20, 8000, 1000));
+    }
 
     fn device_op(
         capture: &CaptureChannelSlot,
