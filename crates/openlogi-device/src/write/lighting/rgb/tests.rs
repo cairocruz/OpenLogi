@@ -691,9 +691,10 @@ async fn rgb_unreadable_unit_id_fails_before_claiming() {
     }
 }
 
-/// `respond`, but cluster 0 lists Breathing first and Static second, and
-/// cluster 1 lists Static and then Breathing.
-fn breathing(
+/// `respond`, but cluster 0 lists the effect `id` first and Static second,
+/// and cluster 1 lists Static and then `id`.
+fn listing(
+    id: u16,
     respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
     move |request| {
@@ -701,7 +702,7 @@ fn breathing(
         if request[2] == 8 && request[3] >> 4 == 0 {
             match (request[4], request[5]) {
                 (1, 0xff) => reply[8] = 2,
-                (0, 0) | (1, 1) => reply[6..8].copy_from_slice(&0x000a_u16.to_be_bytes()),
+                (0, 0) | (1, 1) => reply[6..8].copy_from_slice(&id.to_be_bytes()),
                 (1, 0) => reply[6..8].copy_from_slice(&1_u16.to_be_bytes()),
                 _ => {}
             }
@@ -725,7 +726,7 @@ fn breathing_write() -> LightingWrite {
 
 #[tokio::test]
 async fn rgb_breathing_fades_every_cluster_under_one_claim() {
-    let (shared, handle) = device(breathing(response)).await;
+    let (shared, handle) = device(listing(0x0a, response)).await;
     breathing_write()
         .apply_on(&shared, || false, || true)
         .await
@@ -797,4 +798,54 @@ async fn rgb_a_steady_colour_hands_the_power_modes_back_to_the_firmware() {
         !reports.iter().any(|r| is_full_power(r)),
         "the firmware wakes and dims the keys again"
     );
+}
+
+/// Each animation, played on a device that lists its effect: the effect ID it
+/// looks for and the parameters it writes. The colour is the write's
+/// (`17 82 c4`), already lit at its brightness.
+#[tokio::test]
+async fn rgb_each_animation_writes_its_own_effect_and_parameters() {
+    let period = |ms| std::num::NonZeroU16::new(ms).unwrap();
+    for (effect, id, params) in [
+        (
+            LightEffect::Cycle {
+                period_ms: period(5000),
+                brightness: 80,
+            },
+            0x15,
+            [0, 0xff, 0, 0, 0, 0, 0x13, 0x88, 80, 0],
+        ),
+        (
+            LightEffect::Wave {
+                period_ms: period(3000),
+                brightness: 60,
+            },
+            0x16,
+            [0, 0xff, 0, 0, 0, 0, 0x0b, 0xb8, 60, 1],
+        ),
+        (
+            LightEffect::Ripple,
+            0x17,
+            [0x17, 0x82, 0xc4, 0xff, 1, 0, 0, 20, 0, 0],
+        ),
+    ] {
+        let (shared, handle) = device(listing(id, response)).await;
+        LightingWrite { effect, ..write() }
+            .apply_on(&shared, || false, || true)
+            .await
+            .unwrap();
+        let reports = handle.written_reports();
+        assert_eq!(
+            control_writes(&reports),
+            [ANIMATION_CLAIM.as_slice()],
+            "{effect:?} holds the power modes"
+        );
+        let effects: Vec<_> = reports.iter().filter(|r| is_effect(r)).collect();
+        assert_eq!(effects.len(), 2, "{effect:?}: one write per cluster");
+        for (report, (cluster, index)) in effects.iter().zip([(0, 0), (1, 1)]) {
+            assert_eq!(&report[4..6], &[cluster, index], "{effect:?}");
+            assert_eq!(&report[6..16], &params, "{effect:?}");
+            assert_eq!(report[16], 1, "{effect:?}: volatile, full power");
+        }
+    }
 }

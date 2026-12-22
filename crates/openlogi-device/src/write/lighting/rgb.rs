@@ -8,7 +8,6 @@
 //! the running effect, and a G515 LS TKL does so on every key press, which
 //! freezes a fade while the user types.
 
-use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use hidpp::channel::{ChannelError, HidppChannel};
@@ -22,7 +21,8 @@ use openlogi_core::color::Rgb;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error, open_feature,
+    FRAME_GAP, HidppOperation, LightEffect, WriteError, WriteScope, classify_hidpp_error,
+    open_feature,
 };
 use crate::write::unit_id::unit_id;
 
@@ -30,10 +30,75 @@ const FEATURE: u16 = 0x8071;
 // Effect IDs are stable; each cluster's index for one is discovered separately.
 pub(super) const STATIC_RGB: u16 = 1;
 /// The colour fading out and back in.
-pub(super) const BREATHING: u16 = 0x0a;
-/// The Breathing intensity byte, a percentage. The colour a write carries is
-/// already scaled by the configured brightness, so the fade peaks at it.
+const BREATHING: u16 = 0x0a;
+/// Every key through the colours together.
+const COLOR_CYCLE: u16 = 0x15;
+/// The colours travelling across the keys.
+const COLOR_WAVE: u16 = 0x16;
+/// Keys lighting where they are pressed.
+const RIPPLE: u16 = 0x17;
+/// An intensity byte, a percentage. A colour a write carries is already
+/// scaled by the configured brightness, so a fade peaks at it.
 const FULL_INTENSITY: u8 = 100;
+/// The saturation byte the colour effects read on a 0–255 scale; below full
+/// they wash towards white.
+const FULL_SATURATION: u8 = 255;
+/// Left to right, the one wave direction known to travel.
+const WAVE_LEFT_TO_RIGHT: u8 = 1;
+/// The ripple's step interval in milliseconds, Solaar's default.
+const RIPPLE_STEP_MS: u8 = 20;
+
+/// The `0x8071` effect that plays `effect` in `color`, and its parameters:
+/// `None` for a steady colour.
+///
+/// The layouts are the ones upstream's firmware effect engine writes
+/// (AprilNEA/OpenLogi#2820): Breathing as Solaar documents it (colour,
+/// big-endian period, default waveform, intensity), and the colour cycle,
+/// wave and ripple of the current effect IDs, which a G515 LS TKL lists.
+pub(super) fn animation(
+    effect: LightEffect,
+    color: Rgb,
+) -> Option<(u16, [u8; CLUSTER_EFFECT_PARAM_COUNT])> {
+    let (r, g, b) = color.components();
+    match effect {
+        LightEffect::Fixed => None,
+        LightEffect::Breathing { period_ms } => {
+            let [hi, lo] = period_ms.get().to_be_bytes();
+            Some((BREATHING, [r, g, b, hi, lo, 0, FULL_INTENSITY, 0, 0, 0]))
+        }
+        LightEffect::Cycle {
+            period_ms,
+            brightness,
+        } => {
+            let [hi, lo] = period_ms.get().to_be_bytes();
+            let params = [0, FULL_SATURATION, 0, 0, 0, 0, hi, lo, brightness, 0];
+            Some((COLOR_CYCLE, params))
+        }
+        LightEffect::Wave {
+            period_ms,
+            brightness,
+        } => {
+            let [hi, lo] = period_ms.get().to_be_bytes();
+            let params = [
+                0,
+                FULL_SATURATION,
+                0,
+                0,
+                0,
+                0,
+                hi,
+                lo,
+                brightness,
+                WAVE_LEFT_TO_RIGHT,
+            ];
+            Some((COLOR_WAVE, params))
+        }
+        LightEffect::Ripple => Some((
+            RIPPLE,
+            [r, g, b, FULL_SATURATION, 1, 0, 0, RIPPLE_STEP_MS, 0, 0],
+        )),
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -74,7 +139,8 @@ impl RgbControlLease {
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
     unit: Option<[u8; 4]>,
-    /// The effect ID [`Self::effects`] holds, [`STATIC_RGB`] or [`BREATHING`].
+    /// The effect ID [`Self::effects`] holds: [`STATIC_RGB`], or the one an
+    /// [`animation`] plays.
     effect: u16,
     /// `(cluster, effect index)` for every cluster that offers [`Self::effect`].
     effects: Vec<(u8, u8)>,
@@ -82,8 +148,8 @@ pub(super) struct RgbEngine {
 }
 
 /// Open `0x8071`, identify the device, and read where every cluster lists
-/// `effect` ([`STATIC_RGB`] or [`BREATHING`]). `None` when the device has no
-/// RGB effect engine.
+/// `effect` ([`STATIC_RGB`], or the one an [`animation`] plays). `None` when
+/// the device has no RGB effect engine.
 ///
 /// Every write reads the unit ID, including one that will find control
 /// already held: a device paired into the slot since the last write may be
@@ -147,25 +213,18 @@ impl RgbEngine {
         .await
     }
 
-    /// Fade every cluster's `color` out and back in, once per `period`,
-    /// holding the power modes at full power while it plays. Callers probe
-    /// for [`BREATHING`] and check [`Self::is_complete`] first.
-    ///
-    /// The parameters follow the layout Solaar documents for Breathing:
-    /// colour, big-endian period, waveform `0` (the firmware default) and an
-    /// intensity percentage.
-    pub(super) async fn breathe(
+    /// Play the probed effect on every cluster with `params`, an
+    /// [`animation`]'s, holding the power modes at full power while it plays.
+    /// Callers probe for the animation's effect and check
+    /// [`Self::is_complete`] first.
+    pub(super) async fn animate(
         &self,
         index: u8,
-        color: Rgb,
-        period: NonZeroU16,
+        params: [u8; CLUSTER_EFFECT_PARAM_COUNT],
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
         debug_assert!(self.complete, "a partial engine must not claim alone");
-        debug_assert_eq!(self.effect, BREATHING, "probed for another effect");
-        let (r, g, b) = color.components();
-        let [hi, lo] = period.get().to_be_bytes();
-        let params = [r, g, b, hi, lo, 0, FULL_INTENSITY, 0, 0, 0];
+        debug_assert_ne!(self.effect, STATIC_RGB, "probed for the Static effect");
         self.under_control(index, PowerModes::Host, scope, async |_| {
             self.paint(params, scope).await
         })

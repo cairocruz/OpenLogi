@@ -125,18 +125,36 @@ pub async fn set_keyboard_color_with(
     .map(drop)
 }
 
-/// What a lighting write shows in its colour.
+/// How a lighting write shows its colour. Every effect but [`Self::Fixed`]
+/// plays an `0x8071` firmware effect; a device that does not offer it on
+/// every cluster shows the colour steady instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightEffect {
     /// The colour, steady.
     Fixed,
-    /// The colour fading out and back in, through the `0x8071` Breathing
-    /// effect. A device that does not offer it on every cluster shows the
-    /// colour steady instead.
+    /// The colour fading out and back in.
     Breathing {
         /// One full fade, out and back in, in milliseconds.
         period_ms: NonZeroU16,
     },
+    /// Every key through the colours together. The colour is not used.
+    Cycle {
+        /// One full cycle, in milliseconds.
+        period_ms: NonZeroU16,
+        /// Brightness percent (`0`–`100`).
+        brightness: u8,
+    },
+    /// The colours travelling across the keys, left to right. The colour is
+    /// not used.
+    Wave {
+        /// One full pass, in milliseconds.
+        period_ms: NonZeroU16,
+        /// Brightness percent (`0`–`100`).
+        brightness: u8,
+    },
+    /// Dark keys that light in the colour where pressed, the light spreading
+    /// out from there.
+    Ripple,
 }
 
 /// One complete lighting transaction, including RGB ownership rollback.
@@ -152,6 +170,16 @@ pub struct LightingWrite {
 }
 
 impl LightingWrite {
+    fn effect_name(self) -> &'static str {
+        match self.effect {
+            LightEffect::Fixed => "fixed",
+            LightEffect::Breathing { .. } => "breathing",
+            LightEffect::Cycle { .. } => "cycle",
+            LightEffect::Wave { .. } => "wave",
+            LightEffect::Ripple => "ripple",
+        }
+    }
+
     /// Open a standalone route and apply with the same ownership contract as
     /// [`Self::apply_on`]. The native worker owns this channel through cleanup.
     pub async fn apply(
@@ -218,15 +246,15 @@ impl LightingWrite {
             }
             LightingMethod::Auto => {}
         }
-        if let LightEffect::Breathing { period_ms } = self.effect {
-            let engine = rgb::probe(channel, index, rgb::BREATHING, &scope).await?;
+        if let Some((effect, params)) = rgb::animation(self.effect, self.color) {
+            let engine = rgb::probe(channel, index, effect, &scope).await?;
             if let Some(engine) = engine.filter(rgb::RgbEngine::is_complete) {
-                return engine
-                    .breathe(index, self.color, period_ms, &scope)
-                    .await
-                    .map(Some);
+                return engine.animate(index, params, &scope).await.map(Some);
             }
-            debug!("no 0x8071 Breathing on every cluster — showing the colour steady");
+            debug!(
+                effect = self.effect_name(),
+                "no 0x8071 effect for it on every cluster — showing the colour steady"
+            );
         }
         match scope.read(set_color_effects(channel, index, r, g, b)).await {
             Err(WriteError::FeatureUnsupported { feature_hex })
