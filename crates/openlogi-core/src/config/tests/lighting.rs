@@ -12,6 +12,8 @@ fn lighting_roundtrips_per_device() {
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
             theme: LightingTheme::Claude,
+            effect: LightingEffect::Wave,
+            speed: 80,
         },
     );
     let restored = write_and_read(&cfg);
@@ -22,6 +24,8 @@ fn lighting_roundtrips_per_device() {
             color: "00aabb".parse().expect("valid hex"),
             brightness: 75,
             theme: LightingTheme::Claude,
+            effect: LightingEffect::Wave,
+            speed: 80,
         })
     );
     assert_eq!(restored.lighting("absent"), None);
@@ -212,4 +216,32 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
     config.set_light(key.as_str(), LightSettings::new(false, 80, Some(4000)));
     config.save_to_path(&path).expect("save");
     assert_eq!(dim(&path), Some(LightSettings::new(false, 40, Some(4000))));
+}
+
+/// A lighting table from before effects stays steady at the middle speed;
+/// an effect is written by name, and a speed outside 1–100 is rejected.
+#[test]
+fn lighting_effect_and_speed_parse_and_default() {
+    let cfg = toml::from_str::<Config>(
+        r#"
+            schema_version = 3
+            [devices.g513.lighting]
+            color = "ff0000"
+            [devices.g515.lighting]
+            effect = "onboard"
+            speed = 100
+        "#,
+    )
+    .expect("parse lighting");
+    let g513 = cfg.lighting("g513").expect("g513 lighting");
+    assert_eq!((g513.effect, g513.speed), (LightingEffect::Fixed, 50));
+    let g515 = cfg.lighting("g515").expect("g515 lighting");
+    assert_eq!((g515.effect, g515.speed), (LightingEffect::Onboard, 100));
+    for speed in [0, 101] {
+        let toml = format!("schema_version = 3\n[devices.g515.lighting]\nspeed = {speed}\n");
+        assert!(
+            toml::from_str::<Config>(&toml).is_err(),
+            "speed {speed} is rejected"
+        );
+    }
 }

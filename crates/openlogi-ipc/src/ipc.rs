@@ -204,7 +204,9 @@ pub use succession::Identity;
 /// v50: `Lighting::theme` appended, with `LightingTheme` — what an RGB
 ///      keyboard's keys show. [`Agent::claude_hook`] and [`ClaudeHookEvent`]
 ///      appended — Claude Code's hooks driving keyboards on that theme.
-pub const PROTOCOL_VERSION: u32 = 50;
+/// v51: `Lighting::effect` and `Lighting::speed` appended, with
+///      `LightingEffect` — how the keys show their colour.
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

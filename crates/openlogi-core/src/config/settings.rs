@@ -732,25 +732,70 @@ pub struct Lighting {
         deserialize_with = "deserialize_brightness"
     )]
     pub brightness: u8,
-    /// What the keys show. A theme replaces [`Self::color`], which is kept
-    /// for when the keys go back to it.
+    /// Whether Claude Code shows over [`Self::effect`].
     #[serde(default)]
     pub theme: LightingTheme,
+    /// How the keys show [`Self::color`].
+    #[serde(default)]
+    pub effect: LightingEffect,
+    /// How fast an animated [`Self::effect`] runs, as a percentage (`1`–`100`).
+    #[serde(
+        default = "default_lighting_speed",
+        deserialize_with = "deserialize_speed"
+    )]
+    pub speed: u8,
 }
 
-/// What an RGB keyboard's keys show.
+/// Whether an RGB keyboard's keys follow Claude Code.
 ///
 /// Crosses the agent↔GUI IPC inside [`Lighting`], so variants are
 /// append-only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightingTheme {
-    /// The configured color, steady.
+    /// [`Lighting::effect`] alone.
     #[default]
     Fixed,
     /// What Claude Code is doing, as its hooks report it through
-    /// `openlogi claude-hook`.
+    /// `openlogi claude-hook`, while it works, asks for permission, finishes
+    /// or fails. At rest the keys show [`Lighting::effect`].
     Claude,
+}
+
+/// How an RGB keyboard's keys show its colour.
+///
+/// Crosses the agent↔GUI IPC inside [`Lighting`], so variants are
+/// append-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingEffect {
+    /// Steady.
+    #[default]
+    Fixed,
+    /// Fading out and back in.
+    Breathing,
+    /// Every key through the colours together; the colour is not used.
+    Cycle,
+    /// The colours travelling across the keys; the colour is not used.
+    Wave,
+    /// Dark keys that light in the colour where pressed.
+    Ripple,
+    /// The keyboard's own lighting: OpenLogi hands the keys back to it.
+    Onboard,
+}
+
+impl LightingEffect {
+    /// Whether the effect shows [`Lighting::color`].
+    #[must_use]
+    pub const fn uses_color(self) -> bool {
+        matches!(self, Self::Fixed | Self::Breathing | Self::Ripple)
+    }
+
+    /// Whether [`Lighting::speed`] paces the effect.
+    #[must_use]
+    pub const fn has_speed(self) -> bool {
+        matches!(self, Self::Breathing | Self::Cycle | Self::Wave)
+    }
 }
 
 /// Persisted settings for a standalone light such as Logitech Litra.
@@ -853,6 +898,8 @@ impl Default for Lighting {
             color: default_lighting_color(),
             brightness: default_lighting_brightness(),
             theme: LightingTheme::Fixed,
+            effect: LightingEffect::Fixed,
+            speed: default_lighting_speed(),
         }
     }
 }
@@ -867,6 +914,24 @@ fn default_lighting_color() -> Rgb {
 
 fn default_lighting_brightness() -> u8 {
     100
+}
+
+fn default_lighting_speed() -> u8 {
+    50
+}
+
+fn deserialize_speed<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u8::deserialize(deserializer)?;
+    if (1..=100).contains(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(format_args!(
+            "speed must be between 1 and 100, got {value}"
+        )))
+    }
 }
 
 /// Reject brightness outside the UI and hardware contract.

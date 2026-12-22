@@ -38,7 +38,8 @@ use openlogi_core::binding::{
     GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, LightingTheme, ScrollResolution,
+    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, LightingEffect, LightingTheme,
+    ScrollResolution,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
@@ -119,7 +120,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 50);
+    assert_eq!(PROTOCOL_VERSION, 51);
 }
 
 #[test]
@@ -541,6 +542,33 @@ fn developer_icons_follow_the_channel_icons() {
 fn haptic_cue() {
     assert_wire(&HapticCue::Confirm, "00");
     assert_wire(&HapticCue::Tick, "01");
+}
+
+#[test]
+fn lighting() {
+    // `Rgb` serializes as the same hex string the field used to hold raw, so
+    // the pinned bytes are identical to the pre-newtype encoding.
+    assert_wire(
+        &Lighting {
+            enabled: true,
+            color: "8000ff".parse().expect("valid hex"),
+            brightness: 80,
+            theme: LightingTheme::Claude,
+            effect: LightingEffect::Onboard,
+            speed: 50,
+        },
+        "010638303030666650010532",
+    );
+}
+
+#[test]
+fn lighting_effect() {
+    assert_wire(&LightingEffect::Fixed, "00");
+    assert_wire(&LightingEffect::Breathing, "01");
+    assert_wire(&LightingEffect::Cycle, "02");
+    assert_wire(&LightingEffect::Wave, "03");
+    assert_wire(&LightingEffect::Ripple, "04");
+    assert_wire(&LightingEffect::Onboard, "05");
 }
 
 #[test]
@@ -1201,18 +1229,6 @@ fn device_settings_payloads() {
     // is exactly the kind of thing a refactor would "fix".
     let smartshift: Result<SmartShiftStatus, WriteError> = Ok(representative_smartshift_status());
     assert_wire(&smartshift, "0001103c");
-
-    // `Rgb` serializes as the same hex string the field used to hold raw, so
-    // the pinned bytes are identical to the pre-newtype encoding.
-    assert_wire(
-        &Lighting {
-            enabled: true,
-            color: "8000ff".parse().expect("valid hex"),
-            brightness: 80,
-            theme: LightingTheme::Claude,
-        },
-        "01063830303066665001",
-    );
 
     assert_wire(
         &ReceiverSelector::BoltUid("F00DCAFE".into()),

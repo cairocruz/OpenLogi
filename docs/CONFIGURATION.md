@@ -261,8 +261,13 @@ Common device fields are:
   `action_ring.per_app` takes the same selectors as `per_app_bindings`,
   including the Windows `exe:<filename>` fallback and `app:<alias>` keys
 - `lighting`: `enabled`, `color` as `"RRGGBB"`, `brightness` from 0 to 100,
-  and `theme`: `"fixed"` (the default) shows `color`, and `"claude"` shows what
-  Claude Code is doing, as its hooks report through `openlogi claude-hook`.
+  `effect` (how the keys show the colour: `"fixed"`, the default,
+  `"breathing"`, `"cycle"`, `"wave"`, `"ripple"`, or `"onboard"` for the
+  keyboard's own lighting), `speed` from 1 to 100 for the breathing, cycle and
+  wave effects (default 50), and `theme`: `"fixed"` (the default) shows the
+  effect alone, and `"claude"` shows what Claude Code is doing over it while it
+  works, asks for permission, finishes or fails, as its hooks report through
+  `openlogi claude-hook`.
   The Lighting tab sets `color` from its nine presets or from the custom-color
   control after them, which opens a color picker with a palette, sliders and a
   hex field. A palette pick applies at once, a slider drag when you let go of
