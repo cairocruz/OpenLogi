@@ -1943,6 +1943,22 @@ impl Orchestrator {
     /// lighting it is set to: where a new look of the theme is written.
     #[must_use]
     pub fn claude_lighting_targets(&self) -> Vec<(DeviceRoute, Lighting)> {
+        self.lighting_targets(|lighting| lighting.theme == LightingTheme::Claude)
+    }
+
+    /// Every online device with lighting set, and that lighting.
+    #[must_use]
+    pub fn lit_devices(&self) -> Vec<(DeviceRoute, Lighting)> {
+        self.lighting_targets(|_| true)
+    }
+
+    /// The app the foreground watcher last reported, by identifier.
+    #[must_use]
+    pub fn current_app(&self) -> Option<&str> {
+        self.current_app.as_deref()
+    }
+
+    fn lighting_targets(&self, keep: impl Fn(&Lighting) -> bool) -> Vec<(DeviceRoute, Lighting)> {
         self.devices
             .iter()
             .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
@@ -1953,7 +1969,7 @@ impl Orchestrator {
                     .devices
                     .get(dev.config_key.as_str())?
                     .effective_lighting(&stable_id(dev).route_key())?;
-                (lighting.theme == LightingTheme::Claude).then(|| (route, lighting.clone()))
+                keep(lighting).then(|| (route, lighting.clone()))
             })
             .collect()
     }

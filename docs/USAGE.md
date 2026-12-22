@@ -293,11 +293,18 @@ OpenLogi CLI and agent builds; it never triggers direct-hardware fallback.
 ## Claude Code on the keyboard
 
 An RGB keyboard set to the Claude Code theme (`theme = "claude"` in its
-`lighting` table, or the toggle in its Lighting tab) shows what Claude Code is
-doing: terracotta at rest, terracotta fading slowly while it works, amber
-fading quickly while it waits for a permission decision, a green flash when a
-turn finishes, and red after an API error. With several sessions open, the
-keys show the most urgent one.
+`lighting` table, or "Show Claude Code" in its Lighting tab) shows what Claude
+Code is doing: terracotta fading slowly while it works, amber fading quickly
+while it waits for a permission decision, a green flash when a turn finishes,
+and red after an API error. At rest it shows its own lighting: the theme,
+effect and colour picked in the same tab. With several sessions open, the keys
+show the most urgent one.
+
+The agent writes every keyboard's lighting again shortly after the
+foreground app changes, because Windows Dynamic Lighting can hand a Logitech
+G keyboard to another controller on a window switch. Turning Dynamic
+Lighting off for the keyboard (Settings, Personalization, Dynamic Lighting)
+avoids the brief flash of the other lighting.
 
 Claude Code reports to it through `openlogi claude-hook`, which reads one
 hook's JSON on stdin, prints nothing and always exits with status 0. Run it

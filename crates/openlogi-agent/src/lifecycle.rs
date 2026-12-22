@@ -23,7 +23,6 @@ pub(crate) mod armed_session;
 mod transition;
 
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -56,6 +55,12 @@ use crate::{autostart, overlay, server};
 /// process that has opened no device and prompted for nothing.
 #[cfg(target_os = "macos")]
 const DORMANT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long after the foreground app changes the agent writes every lit
+/// device's lighting again: long enough to land after Windows hands the keys
+/// to another lighting controller on the switch, short enough to read as the
+/// switch's own effect.
+const RELIGHT_AFTER_APP_SWITCH: Duration = Duration::from_millis(800);
 
 /// Walk the whole lifecycle: bootstrap, gate, arm, run. This is the async
 /// core's entry point; `main` only decides which thread it runs on.
@@ -272,6 +277,7 @@ impl Wanted {
                 capture_mouse_events,
                 held_pointer: None,
                 virtual_keyboard,
+                relight: None,
             },
         }
     }
@@ -309,6 +315,9 @@ struct Running {
     /// `CGEvent`s. The exit path releases it only after the action workers
     /// that press keys stopped.
     virtual_keyboard: VirtualKeyboard,
+    /// The pending write of every lit device's lighting after an app switch;
+    /// a newer switch replaces it.
+    relight: Option<tokio::task::AbortHandle>,
 }
 
 impl Armed {
@@ -576,12 +585,47 @@ impl Running {
         }
     }
 
-    /// Publish one foreground-app change and cancel button lifecycles whose
-    /// bindings were resolved against the previous app profile.
-    async fn apply_foreground(&self, app: ForegroundUpdate) {
-        if self.orchestrator.lock().await.set_current_app(app) {
+    /// Publish one foreground-app change, cancel button lifecycles whose
+    /// bindings were resolved against the previous app profile, and light
+    /// the devices again once a switch settles.
+    async fn apply_foreground(&mut self, app: ForegroundUpdate) {
+        let id = app.as_ref().map(|app| app.id.clone());
+        let (switched, rebound) = {
+            let mut orchestrator = self.orchestrator.lock().await;
+            let switched = orchestrator.current_app() != id.as_deref();
+            (switched, orchestrator.set_current_app(app))
+        };
+        if rebound {
             self.inputs.dispatcher.cancel_all_buttons();
         }
+        if switched {
+            self.relight_soon();
+        }
+    }
+
+    /// Write every lit device's lighting again [`RELIGHT_AFTER_APP_SWITCH`]
+    /// from now. The agent otherwise writes only when the lighting or Claude
+    /// Code changes, and a window switch can hand the keys to another
+    /// controller: Windows Dynamic Lighting gives the foreground app control
+    /// of Logitech G keyboards, and resets them on a switch. Each write
+    /// resolves what to show when it runs, so Claude Code keeps priority.
+    fn relight_soon(&mut self) {
+        if let Some(pending) = self.relight.take() {
+            pending.abort();
+        }
+        let orchestrator = Arc::clone(&self.orchestrator);
+        let shared = self.shared.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(RELIGHT_AFTER_APP_SWITCH).await;
+            let lit = orchestrator.lock().await.lit_devices();
+            for (route, lighting) in lit {
+                openlogi_agent_core::hardware::set_lighting_in_background(
+                    shared.device(&route),
+                    &lighting,
+                );
+            }
+        });
+        self.relight = Some(task.abort_handle());
     }
 
     /// While the ring is showing, the pointer is over the ring's own floating
