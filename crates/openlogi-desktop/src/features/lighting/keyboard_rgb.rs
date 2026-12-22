@@ -1,30 +1,31 @@
 //! RGB keyboard lighting controls.
 //!
-//! A palette of color swatches, an on/off toggle, the Claude Code theme
-//! toggle, and a brightness slider, persisted per device via
-//! [`AppState::commit_lighting`] and pushed to the
+//! An on/off toggle, a theme and an effect, a palette of color swatches,
+//! speed and brightness sliders, and the Claude Code toggle, persisted per
+//! device via [`AppState::commit_lighting`] and pushed to the
 //! keyboard through `openlogi_agent_core::hardware::set_lighting_in_background`
 //! (the agent, over IPC — the GUI has no device I/O of its own).
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Rgba, Role, StatefulInteractiveElement as _, Styled, Subscription,
-    Toggled, Window, div, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, Rgba, Role, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Toggled, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent};
 use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use openlogi_core::color::Rgb;
-use openlogi_core::config::{Lighting, LightingTheme};
+use openlogi_core::config::{Lighting, LightingEffect, LightingTheme};
 
 use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Toggle, control_select, toggle_row};
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// The coloured face of a swatch.
 const SWATCH: f32 = 24.;
@@ -46,9 +47,143 @@ const PALETTE: &[Rgb] = &[
     Rgb::WHITE,
 ];
 
-/// Whether the keys show `current`'s own color rather than a theme.
+/// The effects on offer, in menu order.
+const EFFECTS: [LightingEffect; 6] = [
+    LightingEffect::Fixed,
+    LightingEffect::Breathing,
+    LightingEffect::Cycle,
+    LightingEffect::Wave,
+    LightingEffect::Ripple,
+    LightingEffect::Onboard,
+];
+
+/// A named look: a color shown with an effect, at a speed.
+struct Theme {
+    /// A proper name, the same in every language.
+    name: &'static str,
+    color: Rgb,
+    effect: LightingEffect,
+    speed: u8,
+}
+
+/// The themes on offer, after the editors and palettes they are named for.
+const THEMES: [Theme; 7] = [
+    Theme {
+        name: "Claude",
+        color: Rgb::new(0xd9, 0x77, 0x57),
+        effect: LightingEffect::Fixed,
+        speed: 50,
+    },
+    Theme {
+        name: "Cursor",
+        color: Rgb::new(0xc8, 0xcc, 0xd4),
+        effect: LightingEffect::Fixed,
+        speed: 50,
+    },
+    Theme {
+        name: "Dracula",
+        color: Rgb::new(0xbd, 0x93, 0xf9),
+        effect: LightingEffect::Breathing,
+        speed: 40,
+    },
+    Theme {
+        name: "Tokyo Night",
+        color: Rgb::new(0x7a, 0xa2, 0xf7),
+        effect: LightingEffect::Fixed,
+        speed: 50,
+    },
+    Theme {
+        name: "Catppuccin",
+        color: Rgb::new(0xcb, 0xa6, 0xf7),
+        effect: LightingEffect::Fixed,
+        speed: 50,
+    },
+    Theme {
+        name: "Matrix",
+        color: Rgb::new(0x00, 0xff, 0x41),
+        effect: LightingEffect::Ripple,
+        speed: 50,
+    },
+    Theme {
+        name: "Synthwave",
+        color: Rgb::new(0xff, 0x7e, 0xdb),
+        effect: LightingEffect::Wave,
+        speed: 50,
+    },
+];
+
+/// The theme `current` shows, if any: one with its color and effect.
+fn theme_of(current: &Lighting) -> Option<&'static Theme> {
+    THEMES
+        .iter()
+        .find(|theme| theme.color == current.color && theme.effect == current.effect)
+}
+
+/// An effect in the effect menu.
+#[derive(Clone)]
+struct EffectOption(LightingEffect);
+
+impl SelectItem for EffectOption {
+    type Value = LightingEffect;
+
+    /// Looked up per call, so a language change reaches a menu on screen.
+    fn title(&self) -> SharedString {
+        match self.0 {
+            LightingEffect::Fixed => tr!("lighting.effect_fixed"),
+            LightingEffect::Breathing => tr!("lighting.effect_breathing"),
+            LightingEffect::Cycle => tr!("lighting.effect_cycle"),
+            LightingEffect::Wave => tr!("lighting.effect_wave"),
+            LightingEffect::Ripple => tr!("lighting.effect_ripple"),
+            LightingEffect::Onboard => tr!("lighting.effect_onboard"),
+        }
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+}
+
+/// A theme in the theme menu.
+#[derive(Clone)]
+struct ThemeOption(&'static Theme);
+
+impl SelectItem for ThemeOption {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.0.name.into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0.name
+    }
+}
+
+/// Show the keys' color with `effect`, turning the lighting on.
+fn pick_effect(effect: LightingEffect, cx: &mut App) {
+    AppState::apply(cx, |state| {
+        let mut next = state.lighting();
+        next.enabled = true;
+        next.effect = effect;
+        state.commit_lighting(next)
+    });
+}
+
+/// Show `theme`, turning the lighting on.
+fn pick_theme(theme: &Theme, cx: &mut App) {
+    AppState::apply(cx, |state| {
+        let mut next = state.lighting();
+        next.enabled = true;
+        next.color = theme.color;
+        next.effect = theme.effect;
+        next.speed = theme.speed;
+        state.commit_lighting(next)
+    });
+}
+
+/// Whether the keys show `current`'s own color.
 fn shows_its_color(current: &Lighting) -> bool {
-    current.enabled && current.theme == LightingTheme::Fixed
+    current.enabled && current.effect.uses_color()
 }
 
 /// The color the custom control stands for: the current color when the keys
@@ -153,27 +288,33 @@ impl PickerEdit {
     }
 }
 
-/// Turn the lighting on in `color`, leaving any theme. Every explicit pick is
-/// written, even one that matches what the panel shows: with nothing saved,
-/// that is only the default.
+/// Turn the lighting on in `color`, steady if the effect shows no color.
+/// Every explicit pick is written, even one that matches what the panel
+/// shows: with nothing saved, that is only the default.
 fn light_the_keys(color: Rgb, cx: &mut App) {
     AppState::apply(cx, |state| {
         let mut next = state.lighting();
         next.enabled = true;
         next.color = color;
-        next.theme = LightingTheme::Fixed;
+        if !next.effect.uses_color() {
+            next.effect = LightingEffect::Fixed;
+        }
         state.commit_lighting(next)
     });
 }
 
 pub struct LightingPanel {
     brightness: CommitSlider<u8>,
+    speed: CommitSlider<u8>,
+    theme_select: Entity<SelectState<Vec<ThemeOption>>>,
+    effect_select: Entity<SelectState<Vec<EffectOption>>>,
     /// The picker behind the custom-color control.
     picker: Entity<ColorPickerState>,
     /// The edit in that picker. Only [`Self::picker_reported`] moves it.
     edit: PickerEdit,
     _state_obs: Subscription,
     _picker_subscriptions: Vec<Subscription>,
+    _select_subscriptions: [Subscription; 2],
 }
 
 impl LightingPanel {
@@ -194,6 +335,55 @@ impl LightingPanel {
                 });
             },
         );
+        let speed = CommitSlider::new(
+            SliderRange::new(1, 100).step(1.),
+            AppState::try_read(cx).map_or(50, |s| s.lighting().speed),
+            cx,
+            |_, speed, cx| {
+                AppState::apply(cx, |state| {
+                    let mut lighting = state.lighting();
+                    lighting.enabled = true;
+                    lighting.speed = speed;
+                    state.commit_lighting(lighting)
+                });
+            },
+        );
+        let theme_select = cx.new(|cx| {
+            SelectState::new(
+                THEMES.iter().map(ThemeOption).collect::<Vec<_>>(),
+                None,
+                window,
+                cx,
+            )
+        });
+        let effect_select = cx.new(|cx| {
+            SelectState::new(
+                EFFECTS.into_iter().map(EffectOption).collect::<Vec<_>>(),
+                None,
+                window,
+                cx,
+            )
+        });
+        let select_subscriptions = [
+            cx.subscribe(
+                &theme_select,
+                |_, _, event: &SelectEvent<Vec<ThemeOption>>, cx| {
+                    if let SelectEvent::Confirm(Some(name)) = event
+                        && let Some(theme) = THEMES.iter().find(|theme| theme.name == *name)
+                    {
+                        pick_theme(theme, cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &effect_select,
+                |_, _, event: &SelectEvent<Vec<EffectOption>>, cx| {
+                    if let SelectEvent::Confirm(Some(effect)) = event {
+                        pick_effect(*effect, cx);
+                    }
+                },
+            ),
+        ];
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::LightingChanged(_)));
         let picker = cx.new(|cx| ColorPickerState::new(window, cx));
@@ -243,10 +433,14 @@ impl LightingPanel {
         }
         Self {
             brightness,
+            speed,
+            theme_select,
+            effect_select,
             picker,
             edit: PickerEdit::Closed,
             _state_obs: state_obs,
             _picker_subscriptions: subscriptions,
+            _select_subscriptions: select_subscriptions,
         }
     }
 
@@ -261,6 +455,25 @@ impl LightingPanel {
         self.edit = edit;
         if let Some(color) = write {
             light_the_keys(color, cx);
+        }
+    }
+
+    /// Make the menus show `lighting`'s theme and effect. Called from render,
+    /// so it writes only to a menu showing something else: a write notifies,
+    /// and rewriting an unchanged menu every frame would repaint forever.
+    fn show_choices(&self, lighting: &Lighting, window: &mut Window, cx: &mut Context<Self>) {
+        let effect = lighting.effect;
+        if self.effect_select.read(cx).selected_value() != Some(&effect) {
+            self.effect_select.update(cx, |select, cx| {
+                select.set_selected_value(&effect, window, cx);
+            });
+        }
+        let theme = theme_of(lighting).map(|theme| theme.name);
+        if self.theme_select.read(cx).selected_value() != theme.as_ref() {
+            self.theme_select.update(cx, |select, cx| match theme {
+                Some(name) => select.set_selected_value(&name, window, cx),
+                None => select.set_selected_index(None, window, cx),
+            });
         }
     }
 
@@ -324,6 +537,8 @@ impl Render for LightingPanel {
         // changed in `AppState` (device switch / external edit), without
         // disturbing an in-progress drag.
         self.brightness.sync(lighting.brightness, window, cx);
+        self.speed.sync(lighting.speed, window, cx);
+        self.show_choices(&lighting, window, cx);
 
         // Keep the closed picker on the device's color, so it opens there
         // after a device switch or a preset pick.
@@ -339,6 +554,26 @@ impl Render for LightingPanel {
             .map(|&color| swatch(color, &lighting, pal))
             .collect();
         let custom = self.custom_control(&lighting, pal, window, cx);
+
+        let field = |label: SharedString, select: AnyElement| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(label),
+                )
+                // A select's root fills its parent, so give it a control's height.
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(theme::CONTROL_H))
+                        .child(select),
+                )
+        };
 
         v_flex()
             .gap_3()
@@ -360,6 +595,24 @@ impl Render for LightingPanel {
                         });
                     }),
             ))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(field(
+                        tr!("lighting.theme"),
+                        control_select(&self.theme_select)
+                            .placeholder(tr!("lighting.theme_custom"))
+                            .accessibility_label(tr!("lighting.theme"))
+                            .into_any_element(),
+                    ))
+                    .child(field(
+                        tr!("lighting.effect"),
+                        control_select(&self.effect_select)
+                            .accessibility_label(tr!("lighting.effect"))
+                            .into_any_element(),
+                    )),
+            )
             // The rings' clear gaps already space the faces; a full gap on top
             // would spread the row.
             .child(
@@ -369,11 +622,30 @@ impl Render for LightingPanel {
                     .children(swatches)
                     .child(custom),
             )
+            .when(lighting.effect.has_speed(), |panel| {
+                panel.child(
+                    SliderRow::new(
+                        tr!("lighting.speed"),
+                        Slider::new(self.speed.slider()).horizontal(),
+                    )
+                    .value(format!("{}%", self.speed.shown(lighting.speed)), ["100%"]),
+                )
+            })
+            .child(
+                SliderRow::new(
+                    tr!("camera.brightness"),
+                    Slider::new(self.brightness.slider()).horizontal(),
+                )
+                .value(
+                    format!("{}%", self.brightness.shown(lighting.brightness)),
+                    ["100%"],
+                ),
+            )
             .child(toggle_row(
                 "claude-theme-row",
                 pal,
-                tr!("lighting.claude_theme"),
-                tr!("lighting.claude_theme_description"),
+                tr!("lighting.claude_code"),
+                tr!("lighting.claude_code_description"),
                 Toggle::new("claude-theme-toggle")
                     .selected(lighting.enabled && lighting.theme == LightingTheme::Claude)
                     .on_change(|on, _window, cx| {
@@ -389,16 +661,6 @@ impl Render for LightingPanel {
                         });
                     }),
             ))
-            .child(
-                SliderRow::new(
-                    tr!("camera.brightness"),
-                    Slider::new(self.brightness.slider()).horizontal(),
-                )
-                .value(
-                    format!("{}%", self.brightness.shown(lighting.brightness)),
-                    ["100%"],
-                ),
-            )
     }
 }
 

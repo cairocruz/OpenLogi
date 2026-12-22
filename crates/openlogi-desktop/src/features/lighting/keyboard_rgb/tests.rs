@@ -2,7 +2,7 @@ use gpui::{Hsla, rgb};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 
-use super::{Owner, PALETTE, PickerEdit, PickerReport, custom_color, rgb_of};
+use super::{Owner, PALETTE, PickerEdit, PickerReport, THEMES, custom_color, rgb_of, theme_of};
 
 fn lighting(enabled: bool, color: Rgb) -> Lighting {
     Lighting {
@@ -24,12 +24,38 @@ fn an_off_palette_color_is_the_custom_color() {
 }
 
 #[test]
-fn a_keyboard_on_a_theme_selects_no_custom_color() {
-    let themed = Lighting {
+fn an_effect_that_shows_no_color_selects_no_custom_color() {
+    let cycling = Lighting {
+        effect: openlogi_core::config::LightingEffect::Cycle,
+        ..lighting(true, Rgb::new(0x00, 0xff, 0xaa))
+    };
+    assert_eq!(custom_color(&cycling), None);
+    let claude = Lighting {
         theme: openlogi_core::config::LightingTheme::Claude,
         ..lighting(true, Rgb::new(0x00, 0xff, 0xaa))
     };
-    assert_eq!(custom_color(&themed), None);
+    assert_eq!(
+        custom_color(&claude),
+        Some(Rgb::new(0x00, 0xff, 0xaa)),
+        "Claude Code shows over the color, which stays the keyboard's own"
+    );
+}
+
+#[test]
+fn a_theme_is_recognised_by_its_color_and_effect() {
+    let dracula = &THEMES[2];
+    let shown = Lighting {
+        effect: dracula.effect,
+        ..lighting(true, dracula.color)
+    };
+    assert_eq!(theme_of(&shown).map(|theme| theme.name), Some("Dracula"));
+    let steady = Lighting {
+        effect: openlogi_core::config::LightingEffect::Fixed,
+        ..shown
+    };
+    assert_eq!(theme_of(&steady).map(|theme| theme.name), None);
+    let names: std::collections::BTreeSet<_> = THEMES.iter().map(|theme| theme.name).collect();
+    assert_eq!(names.len(), THEMES.len(), "theme names are distinct");
 }
 
 #[test]
@@ -349,7 +375,7 @@ mod picker {
     }
 
     #[gpui::test]
-    fn the_claude_theme_lights_the_keys_until_a_color_is_picked(cx: &mut TestAppContext) {
+    fn the_claude_code_toggle_lights_the_keys_and_outlasts_a_color_pick(cx: &mut TestAppContext) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
         let (_panel, mut receiver, cx) = panel(cx);
         cx.update(|_, cx| {
@@ -371,15 +397,60 @@ mod picker {
         cx.run_until_parked();
         assert_eq!(
             theme(cx),
-            LightingTheme::Fixed,
-            "a picked color ends the theme"
+            LightingTheme::Claude,
+            "the color is what shows at rest; Claude Code stays over it"
         );
         assert_eq!(current(cx), (true, CUSTOM));
 
         click(cx, "claude-theme-row-control");
-        click(cx, "claude-theme-row-control");
         assert_eq!(theme(cx), LightingTheme::Fixed);
-        assert!(current(cx).0, "turning the theme off leaves the keys lit");
+        assert_eq!(
+            current(cx),
+            (true, CUSTOM),
+            "turning Claude Code off leaves the keys lit in their color"
+        );
+    }
+
+    #[gpui::test]
+    fn a_theme_writes_its_look_and_a_color_steadies_a_colorless_effect(cx: &mut TestAppContext) {
+        use openlogi_core::config::LightingEffect;
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (_panel, mut receiver, cx) = panel(cx);
+        lighting_writes(&mut receiver);
+        let lighting =
+            |cx: &mut VisualTestContext| cx.read(|cx| AppState::try_read(cx).unwrap().lighting());
+
+        let synthwave = &super::super::THEMES[6];
+        cx.update(|_, cx| super::super::pick_theme(synthwave, cx));
+        cx.run_until_parked();
+        let shown = lighting(cx);
+        assert_eq!(
+            (shown.color, shown.effect, shown.speed),
+            (synthwave.color, LightingEffect::Wave, synthwave.speed)
+        );
+        assert_eq!(
+            lighting_writes(&mut receiver),
+            1,
+            "one write for the whole look"
+        );
+
+        cx.update(|_, cx| super::super::light_the_keys(CUSTOM, cx));
+        cx.run_until_parked();
+        let shown = lighting(cx);
+        assert_eq!(
+            (shown.color, shown.effect),
+            (CUSTOM, LightingEffect::Fixed),
+            "a wave shows no color, so a picked one shows steady"
+        );
+
+        cx.update(|_, cx| super::super::pick_effect(LightingEffect::Breathing, cx));
+        cx.update(|_, cx| super::super::light_the_keys(super::super::PALETTE[0], cx));
+        cx.run_until_parked();
+        assert_eq!(
+            lighting(cx).effect,
+            LightingEffect::Breathing,
+            "a fade keeps fading in the new color"
+        );
     }
 
     #[gpui::test]
