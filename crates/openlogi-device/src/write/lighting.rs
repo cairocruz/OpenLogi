@@ -30,6 +30,7 @@ use super::{
     write_whole_raw_report,
 };
 
+mod known;
 mod rgb;
 
 pub use rgb::RgbControlLease;
@@ -249,26 +250,37 @@ impl LightingWrite {
         if let Some((effect, params)) = rgb::animation(self.effect, self.color) {
             let engine = rgb::probe(channel, index, effect, &scope).await?;
             if let Some(engine) = engine.filter(rgb::RgbEngine::is_complete) {
-                return engine.animate(index, params, &scope).await.map(Some);
+                return engine
+                    .animate(index, params, &scope)
+                    .await
+                    .inspect_err(|error| known::after_error(channel, error))
+                    .map(Some);
             }
             debug!(
                 effect = self.effect_name(),
                 "no 0x8071 effect for it on every cluster — showing the colour steady"
             );
         }
-        match scope.read(set_color_effects(channel, index, r, g, b)).await {
-            Err(WriteError::FeatureUnsupported { feature_hex })
-                if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
-            {
-                debug!("no 0x8070 fixed colour — trying 0x8071 RGB effects");
+        if !known::lacks_color_effects(channel, index) {
+            match scope.read(set_color_effects(channel, index, r, g, b)).await {
+                Err(WriteError::FeatureUnsupported { feature_hex })
+                    if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
+                {
+                    known::remember_no_color_effects(channel, index);
+                    debug!("no 0x8070 fixed colour — trying 0x8071 RGB effects");
+                }
+                other => return other.map(|()| None),
             }
-            other => return other.map(|()| None),
         }
         // Every probe precedes the first claim, so an unusable effect engine
         // falls back without mutating the device.
         let engine = rgb::probe(channel, index, rgb::STATIC_RGB, &scope).await?;
         if let Some(engine) = engine.as_ref().filter(|engine| engine.is_complete()) {
-            return engine.apply(index, self.color, &scope).await.map(Some);
+            return engine
+                .apply(index, self.color, &scope)
+                .await
+                .inspect_err(|error| known::after_error(channel, error))
+                .map(Some);
         }
         debug!("no supported 0x8071 static effect — trying per-key paths");
         match self

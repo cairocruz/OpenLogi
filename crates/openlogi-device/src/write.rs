@@ -151,6 +151,23 @@ pub(crate) async fn open_feature_with_version<F: CreatableFeature + 'static>(
     register_feature::<F>(device, info)
 }
 
+/// [`open_feature`], also returning the index the feature table gives the
+/// feature, so a caller can rebuild the wrapper later without the lookup.
+pub(crate) async fn open_feature_indexed<F: CreatableFeature + 'static>(
+    device: &mut Device,
+) -> Result<(Arc<F>, u8), WriteError> {
+    let info = device
+        .root()
+        .get_feature(F::ID)
+        .await
+        .map_err(|e| classify_hidpp_error(e, HidppOperation::ResolveFeature, F::ID))?;
+    let index = info.as_ref().map(|found| found.index);
+    let (feature, _) = register_feature::<F>(device, info)?;
+    index
+        .map(|index| (feature, index))
+        .ok_or(WriteError::FeatureUnsupported { feature_hex: F::ID })
+}
+
 /// Eligibility and wrapper registration have one owner for both I/O lifetimes.
 fn register_feature<F: CreatableFeature + 'static>(
     device: &mut Device,

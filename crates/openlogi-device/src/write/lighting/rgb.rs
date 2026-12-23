@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::device::Device;
+use hidpp::feature::CreatableFeature;
 use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
     RgbPersistence, RgbPowerMode, SwControlFlags,
@@ -21,9 +22,10 @@ use openlogi_core::color::Rgb;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, LightEffect, WriteError, WriteScope, classify_hidpp_error,
+    FRAME_GAP, HidppOperation, LightEffect, WriteError, WriteScope, classify_hidpp_error, known,
     open_feature,
 };
+use crate::write::open_feature_indexed;
 use crate::write::unit_id::unit_id;
 
 const FEATURE: u16 = 0x8071;
@@ -153,35 +155,69 @@ pub(super) struct RgbEngine {
 /// `effect` ([`STATIC_RGB`], or the one an [`animation`] plays). `None` when
 /// the device has no RGB effect engine.
 ///
-/// Every write reads the unit ID, including one that will find control
-/// already held: a device paired into the slot since the last write may be
-/// held by this session's earlier claim or by another host, and its lease
-/// must name it. The read is part of the read-only preflight, so a failure
-/// leaves nothing to roll back.
+/// Every write to a receiver slot reads the unit ID, including one that will
+/// find control already held: a device paired into the slot since the last
+/// write may be held by this session's earlier claim or by another host, and
+/// its lease must name it. The read is part of the read-only preflight, so a
+/// failure leaves nothing to roll back.
+///
+/// A device with a channel to itself cannot be swapped under it, so its probe
+/// answers from what an earlier one learned (see [`known`]): the feature, unit
+/// and listing need no requests, and an effect not looked for yet only its
+/// listing.
 pub(super) async fn probe(
     channel: &Arc<HidppChannel>,
     index: u8,
     effect: u16,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<Option<RgbEngine>, WriteError> {
-    let opened = scope
-        .read(async {
-            let mut device = device(channel, index).await?;
-            let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
-            Ok((device, feature))
-        })
-        .await;
-    let (mut device, feature) = match opened {
-        Ok(opened) => opened,
-        Err(WriteError::FeatureUnsupported {
-            feature_hex: FEATURE,
-        }) => return Ok(None),
-        Err(error) => return Err(error),
+    let (feature, feature_index, unit) = if let Some(rgb) = known::rgb(channel, index) {
+        let feature = rebuilt(channel, index, rgb.feature_index);
+        if let Some(listing) = rgb.listing(effect) {
+            return Ok(Some(RgbEngine {
+                feature,
+                unit: rgb.unit,
+                effect,
+                effects: listing.effects.clone(),
+                complete: listing.complete,
+            }));
+        }
+        (feature, rgb.feature_index, rgb.unit)
+    } else {
+        let opened = scope
+            .read(async {
+                let mut device = device(channel, index).await?;
+                let (feature, feature_index) =
+                    open_feature_indexed::<RgbEffectsFeature>(&mut device).await?;
+                Ok((device, feature, feature_index))
+            })
+            .await;
+        let (mut device, feature, feature_index) = match opened {
+            Ok(opened) => opened,
+            Err(WriteError::FeatureUnsupported {
+                feature_hex: FEATURE,
+            }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let unit = scope
+            .read(unit_id(&mut device, HidppOperation::Lighting))
+            .await?;
+        (feature, feature_index, unit)
     };
-    let unit = scope
-        .read(unit_id(&mut device, HidppOperation::Lighting))
-        .await?;
-    let (effects, complete) = discover(&feature, effect, scope).await?;
+    let (effects, complete) = discover(&feature, effect, scope)
+        .await
+        .inspect_err(|error| known::after_error(channel, error))?;
+    known::remember_rgb(
+        channel,
+        index,
+        feature_index,
+        unit,
+        known::Listing {
+            effect,
+            effects: effects.clone(),
+            complete,
+        },
+    );
     Ok(Some(RgbEngine {
         feature,
         unit,
@@ -189,6 +225,15 @@ pub(super) async fn probe(
         effects,
         complete,
     }))
+}
+
+/// The `0x8071` wrapper at a feature index learned before, built without I/O.
+fn rebuilt(channel: &Arc<HidppChannel>, index: u8, feature_index: u8) -> Arc<RgbEffectsFeature> {
+    Arc::new(<RgbEffectsFeature as CreatableFeature>::new(
+        Arc::clone(channel),
+        index,
+        feature_index,
+    ))
 }
 
 impl RgbEngine {
@@ -417,22 +462,29 @@ pub(super) async fn release(
     lease: RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
-    let mut device = scope.read(device(channel, index)).await?;
-    if scope
-        .read(unit_id(&mut device, HidppOperation::Lighting))
-        .await?
-        != lease.device
-    {
-        debug!(
-            index,
-            "another device answers on the route; leaving its RGB control"
-        );
-        return Err(WriteError::DeviceNotFound);
-    }
-    scope.check()?;
-    let feature = scope
-        .read(open_feature::<RgbEffectsFeature>(&mut device))
-        .await?;
+    // A channel to one device reaches the device the lease names, as long as
+    // it is the unit learned there.
+    let known = known::rgb(channel, index).filter(|rgb| rgb.unit == lease.device);
+    let feature = if let Some(rgb) = known {
+        rebuilt(channel, index, rgb.feature_index)
+    } else {
+        let mut device = scope.read(device(channel, index)).await?;
+        if scope
+            .read(unit_id(&mut device, HidppOperation::Lighting))
+            .await?
+            != lease.device
+        {
+            debug!(
+                index,
+                "another device answers on the route; leaving its RGB control"
+            );
+            return Err(WriteError::DeviceNotFound);
+        }
+        scope.check()?;
+        scope
+            .read(open_feature::<RgbEffectsFeature>(&mut device))
+            .await?
+    };
     scope.check()?;
     feature
         .set_sw_control(
@@ -440,7 +492,8 @@ pub(super) async fn release(
             lease.events,
         )
         .await
-        .map_err(classify)?;
+        .map_err(classify)
+        .inspect_err(|error| known::after_error(channel, error))?;
     debug!(index, "returned 0x8071 cluster control to the firmware");
     Ok(())
 }
@@ -456,12 +509,26 @@ pub(super) async fn kept(
     lease: &RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<bool, WriteError> {
-    let feature = scope
-        .read(async {
-            let mut device = device(channel, index).await?;
-            open_feature::<RgbEffectsFeature>(&mut device).await
-        })
-        .await?;
+    let feature = if let Some(rgb) = known::rgb(channel, index) {
+        rebuilt(channel, index, rgb.feature_index)
+    } else {
+        scope
+            .read(async {
+                let mut device = device(channel, index).await?;
+                open_feature::<RgbEffectsFeature>(&mut device).await
+            })
+            .await?
+    };
+    still_shown(&feature, lease, scope)
+        .await
+        .inspect_err(|error| known::after_error(channel, error))
+}
+
+async fn still_shown(
+    feature: &RgbEffectsFeature,
+    lease: &RgbControlLease,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<bool, WriteError> {
     scope.check()?;
     let held = scope
         .read(async { feature.get_sw_control().await.map_err(classify) })

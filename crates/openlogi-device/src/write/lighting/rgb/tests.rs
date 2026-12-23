@@ -974,3 +974,134 @@ async fn rgb_an_animation_lease_records_the_power_modes_it_holds() {
         })
     );
 }
+
+/// A device with a channel to itself, as over USB or Bluetooth.
+async fn direct_device(
+    respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> (SharedChannel, crate::replay::ReplayChannelHandle) {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(respond);
+    let channel = scripted_channel(raw).await;
+    (
+        SharedChannel::new(
+            channel,
+            DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb389,
+            },
+        ),
+        handle,
+    )
+}
+
+/// A root `getFeature` lookup, a `0x0003` unit read or an `0x8071` listing:
+/// what a device is asked about its layout before a write changes anything.
+fn asks_the_layout(request: &[u8]) -> bool {
+    request[2] == 0 || request[2] == 9 || (request[2] == 8 && request[3] >> 4 == 0)
+}
+
+#[tokio::test]
+async fn rgb_a_direct_keyboard_is_asked_its_layout_only_once() {
+    let (shared, handle) = direct_device(listing(0x0a, response)).await;
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    let first = handle.written_reports();
+    assert!(
+        first.iter().any(|r| asks_the_layout(r)),
+        "the first write probes"
+    );
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    let second = &handle.written_reports()[first.len()..];
+    assert!(
+        !second.iter().any(|r| asks_the_layout(r)),
+        "the second write only claims and plays: {second:02x?}"
+    );
+    assert!(second.iter().any(|r| r[2] == 8 && r[3] >> 4 == 1));
+}
+
+#[tokio::test]
+async fn rgb_a_receiver_slot_is_asked_its_unit_on_every_write() {
+    let (shared, handle) = device(listing(0x0a, response)).await;
+    for _ in 0..2 {
+        breathing_write()
+            .apply_on(&shared, || false, || true)
+            .await
+            .unwrap();
+    }
+    let unit_reads = handle
+        .written_reports()
+        .iter()
+        .filter(|r| r[2] == 9)
+        .count();
+    assert_eq!(unit_reads, 2, "another device may be paired into the slot");
+}
+
+#[tokio::test]
+async fn rgb_a_refused_write_has_a_direct_keyboard_asked_its_layout_again() {
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = Arc::clone(&refuse);
+    let (shared, handle) = direct_device(listing(0x0a, move |request| {
+        if refusing.load(Ordering::Relaxed) && request[2] == 8 && request[3] >> 4 == 1 {
+            return Some(feature_error(request, 2));
+        }
+        response(request)
+    }))
+    .await;
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    refuse.store(true, Ordering::Relaxed);
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap_err();
+    refuse.store(false, Ordering::Relaxed);
+    let before = handle.written_reports().len();
+    breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    assert!(
+        handle.written_reports()[before..]
+            .iter()
+            .any(|r| asks_the_layout(r)),
+        "a refusal means the layout may have changed"
+    );
+}
+
+#[tokio::test]
+async fn rgb_a_direct_keyboard_without_0x8070_is_asked_for_it_once() {
+    let (shared, handle) = direct_device(response).await;
+    for _ in 0..2 {
+        write().apply_on(&shared, || false, || true).await.unwrap();
+    }
+    let asked = handle
+        .written_reports()
+        .iter()
+        .filter(|r| r[2] == 0 && r[3] >> 4 == 0 && r[4..6] == [0x80, 0x70])
+        .count();
+    assert_eq!(asked, 1);
+}
+
+#[tokio::test]
+async fn rgb_a_direct_keyboard_hands_control_back_without_asking_its_unit() {
+    let (shared, handle) = direct_device(response).await;
+    let lease = write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = handle.written_reports().len();
+    release_rgb_control(&shared, lease, || true).await.unwrap();
+    let release = &handle.written_reports()[before..];
+    assert!(
+        !release.iter().any(|r| asks_the_layout(r)),
+        "{release:02x?}"
+    );
+    assert_eq!(control_writes(release).len(), 1, "one hand-back");
+}
