@@ -57,6 +57,10 @@ pub(crate) use write_order::{WriteOrder, WriteTicket};
 /// this background thread forever; a write to a live device completes in well
 /// under a second.
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a lighting job waits for the route, which device probing can hold
+/// for seconds on a Bluetooth keyboard. Lighting runs in the background, so a
+/// longer wait costs nobody a frozen control.
+const LIGHTING_ACCESS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Physical transport behind a route. Slots on one receiver share a HID writer,
 /// so they share one turnstile even though their device indices differ.
@@ -523,11 +527,12 @@ impl DeviceOp {
         let route = self.route.clone();
         let lighting = lighting.clone();
         let job = move |cancel: openlogi_hid::lighting::LightingCancellation| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
+            let _lease =
+                tokio::time::timeout(LIGHTING_ACCESS_TIMEOUT, receiver_access.acquire_for_io())
+                    .await
+                    .map_err(|_| WriteError::RequestTimedOut {
+                        operation: HidppOperation::Lighting,
+                    })?;
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }

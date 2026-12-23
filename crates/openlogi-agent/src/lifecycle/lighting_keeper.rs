@@ -45,8 +45,10 @@ pub(super) async fn run(orchestrator: Arc<Mutex<Orchestrator>>, shared: SharedHa
             ) {
                 continue;
             }
+            // Waited out, not cut short: a rewrite under way would otherwise
+            // be cancelled and rolled back. The job bounds its own waits.
             let checked = match shared.device(&route).keep_lighting(&lighting) {
-                Ok(job) => job.wait().await,
+                Ok(job) => job.finish().await,
                 Err(error) => Err(error),
             };
             match (schedule.checked(&key, now, checked.is_ok()), checked) {
