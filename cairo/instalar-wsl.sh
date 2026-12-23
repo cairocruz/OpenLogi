@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Instala ou atualiza o OpenLogi do Cairo no notebook, tudo pelo WSL:
-# baixa o último build, instala no Windows, coloca os logos, atualiza o
-# config sem apagar o que já existe, liga a vibração e a luz do teclado no
-# Claude Code do WSL e abre o app.
+# baixa o último build, instala no Windows, coloca os logos, acha o mouse de
+# quem instala, atualiza o config sem apagar o que já existe, liga a vibração
+# e a luz do teclado no Claude Code do WSL e abre o app.
 #
 # Na pasta deste arquivo:  bash instalar-wsl.sh
 set -euo pipefail
@@ -29,7 +29,7 @@ sleep 1
 
 step "Instalando em C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo"
 mkdir -p "$BASE"
-cp -rf "$TMP/app/." "$BASE/"
+cp -Rf "$TMP/app/." "$BASE/"
 
 step "Logos"
 mkdir -p "$BASE/logos"
@@ -42,11 +42,27 @@ else
   echo "Sem logos: o anel mostra os ícones padrão."
 fi
 
+step "Achando o teu mouse"
+# O config é do mouse de quem instala. O agente sobe sozinho antes do app e
+# diz qual é (o que vibra, se houver mais de um).
+(cd /mnt/c && cmd.exe /c start "" "C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo\\openlogi-agent.exe" >/dev/null 2>&1)
+MOUSE=""
+for _ in $(seq 30); do
+  sleep 1
+  MOUSE="$("$BASE/bin/openlogi.exe" mouse-key 2>/dev/null | tr -d '\r' || true)"
+  [ -n "$MOUSE" ] && break
+done
+if [ -n "$MOUSE" ]; then
+  echo "Mouse: $MOUSE"
+else
+  echo "Não achei o mouse (desligado ou dormindo?). Liga ele e roda o instalador de novo para o anel valer nele."
+fi
+
 step "Config"
 for file in atualizar-config.py config-template.toml hooks-claude.py; do
   [ -f "$HERE/$file" ] || curl -fsSL -o "$HERE/$file" "$RAW/$file"
 done
-python3 "$HERE/atualizar-config.py" "$CONFIG" "$BASE_WIN/logos" --wsl
+python3 "$HERE/atualizar-config.py" "$CONFIG" "$BASE_WIN/logos" --wsl ${MOUSE:+--device "$MOUSE"}
 
 step "Hooks do Claude Code no WSL (vibração do mouse e luz do teclado)"
 python3 "$HERE/hooks-claude.py" "$HOME/.claude/settings.json" "$BASE/bin/openlogi.exe"
@@ -63,5 +79,5 @@ step "Abrindo o OpenLogi"
 sleep 8
 "$BASE/bin/openlogi.exe" api reload >/dev/null 2>&1 || true
 echo "Teste: o mouse deve vibrar duas vezes."
-"$BASE/bin/openlogi.exe" api haptic --pattern done >/dev/null 2>&1 || echo "Não vibrou agora; tente de novo em alguns segundos."
+"$BASE/bin/openlogi.exe" api haptic --pattern "done" >/dev/null 2>&1 || echo "Não vibrou agora; tente de novo em alguns segundos."
 printf '\n\033[32mPronto.\033[0m\n'

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Cria ou atualiza o config.toml do OpenLogi do Cairo, sem apagar o que ele já tem.
 
-Uso: python3 atualizar-config.py CONFIG LOGOS [--wsl]
+Uso: python3 atualizar-config.py CONFIG LOGOS [--wsl] [--device CHAVE]
 
 CONFIG  caminho do config.toml (é criado a partir do modelo se não existir)
 LOGOS   pasta dos logos como o Windows a vê, ex.: C:/Users/cairo/AppData/Local/OpenLogi-Cairo/logos
 --wsl   notebook: a pergunta rápida roda pelo WSL e o slot Terminal abre o WSL
+--device  chave do mouse de quem instala (o que `openlogi mouse-key` imprime);
+          sem ela, o config usa o mouse do Cairo
 
 Num config que já existe, só mexe no que a versão nova precisa:
 anel padrão (IA em cima com logos, Próx. área de trabalho na direita),
@@ -130,9 +132,21 @@ def repair_headers(text):
     return "\n".join(out)
 
 
+def take_option(argv, name):
+    """Tira `name VALOR` de `argv` e devolve o VALOR (ou None)."""
+    if name not in argv:
+        return None
+    i = argv.index(name)
+    value = argv[i + 1] if i + 1 < len(argv) else None
+    del argv[i:i + 2]
+    return value
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    wsl = "--wsl" in sys.argv
+    argv = sys.argv[1:]
+    mouse = take_option(argv, "--device")
+    wsl = "--wsl" in argv
+    args = [a for a in argv if not a.startswith("--")]
     if len(args) != 2:
         raise SystemExit(__doc__)
     config = pathlib.Path(args[0])
@@ -140,7 +154,7 @@ def main():
 
     if not config.exists():
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text("\n".join(template_lines(DEVICE, logos, wsl)), encoding="utf-8")
+        config.write_text("\n".join(template_lines(mouse or DEVICE, logos, wsl)), encoding="utf-8")
         print("Config criado em %s" % config)
         return
 
@@ -152,8 +166,19 @@ def main():
         config.write_text(repaired, encoding="utf-8")
         print("Config consertado (o arquivo quebrado ficou em %s)" % backup.name)
         text = repaired
-    match = re.search(r'(?m)^\[devices\."([A-Za-z0-9:._-]+)"', text)
-    device = match.group(1) if match else DEVICE
+    # Um config criado para o mouse do Cairo passa para o mouse que está aqui.
+    shipped = 'devices."%s"' % DEVICE
+    if mouse and mouse != DEVICE and shipped in text and ('devices."%s".action_ring' % mouse) not in text:
+        backup = config.with_name("config.antes-do-mouse-%s.toml" % time.strftime("%Y%m%d-%H%M%S"))
+        shutil.copy2(config, backup)
+        text = text.replace(shipped, 'devices."%s"' % mouse)
+        config.write_text(text, encoding="utf-8")
+        print("Config passado para o teu mouse (o anterior ficou em %s)" % backup.name)
+    if mouse and ('devices."%s".action_ring' % mouse) in text:
+        device = mouse
+    else:
+        match = re.search(r'(?m)^\[devices\."([A-Za-z0-9:._-]+)"', text)
+        device = match.group(1) if match else DEVICE
     tlines = template_lines(device, logos, wsl)
     lines = text.split("\n")
 

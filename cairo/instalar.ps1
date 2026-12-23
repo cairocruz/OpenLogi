@@ -1,6 +1,7 @@
 ﻿# Instala ou atualiza o OpenLogi do Cairo no Windows, tudo de uma vez:
 # baixa o último build, instala, coloca os logos, cria o config (se não
-# existir), liga a vibração e a luz do teclado no Claude Code e abre o app.
+# existir) para o mouse de quem instala, liga a vibração e a luz do teclado
+# no Claude Code e abre o app.
 #
 # Na pasta deste arquivo:
 #   powershell -ExecutionPolicy Bypass -File .\instalar.ps1
@@ -46,23 +47,6 @@ if ($here -and (Test-Path (Join-Path $here 'logos'))) {
     Write-Host 'Mantendo os logos que já estavam instalados.'
 } else {
     Write-Host 'Sem logos: o anel mostra os ícones padrão. Rode este script de dentro da pasta do zip para instalar os logos.' -ForegroundColor Yellow
-}
-
-Step 'Config'
-$cfgDir = Join-Path $env:USERPROFILE '.config\openlogi'
-$cfg = Join-Path $cfgDir 'config.toml'
-if (Test-Path $cfg) {
-    Write-Host 'Mantendo o teu config.toml (prompts, repositórios e ajustes continuam como estão).'
-} else {
-    New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-    $template = if ($here -and (Test-Path (Join-Path $here 'config-template.toml'))) {
-        [IO.File]::ReadAllText((Join-Path $here 'config-template.toml'), [Text.Encoding]::UTF8)
-    } else {
-        (Invoke-WebRequest -Uri "$raw/config-template.toml" -UseBasicParsing).Content
-    }
-    $text = $template.Replace('__DEVICE__', 'serial:2631zad7rx68').Replace('__LOGOS__', $logos.Replace('\', '/'))
-    [IO.File]::WriteAllText($cfg, $text, $utf8)
-    Write-Host "Config criado em $cfg"
 }
 
 Step 'Hooks do Claude Code (vibração do mouse e luz do teclado)'
@@ -124,10 +108,68 @@ if (-not (Get-Command claude -ErrorAction SilentlyContinue) -and -not (Test-Path
     Write-Host 'Falta o Claude Code:  irm https://claude.ai/install.ps1 | iex   (depois rode "claude" uma vez para logar)' -ForegroundColor Yellow
 }
 
+Step 'Achando o teu mouse'
+# O config é do mouse de quem instala. O agente sobe sozinho antes do app e
+# diz qual é (o que vibra, se houver mais de um).
+Start-Process (Join-Path $base 'openlogi-agent.exe')
+function Find-Mouse {
+    # Só aqui: no Windows PowerShell, um aviso em stderr com 'Stop' derruba o script.
+    $ErrorActionPreference = 'Continue'
+    $found = & $exe mouse-key 2>$null
+    if ($LASTEXITCODE -eq 0 -and $found) { "$found".Trim() }
+}
+$mouse = $null
+foreach ($try in 1..30) {
+    Start-Sleep -Seconds 1
+    $mouse = Find-Mouse
+    if ($mouse) { break }
+}
+if ($mouse) {
+    Write-Host "Mouse: $mouse"
+} else {
+    Write-Host 'Não achei o mouse (desligado ou dormindo?). Liga ele e roda o instalador de novo para o anel valer nele.' -ForegroundColor Yellow
+}
+
+Step 'Config'
+$cfgDir = Join-Path $env:USERPROFILE '.config\openlogi'
+$cfg = Join-Path $cfgDir 'config.toml'
+# O mouse do Cairo, para quem instalou com uma versão que ainda não procurava o mouse.
+$shipped = 'serial:2631zad7rx68'
+$backup = $null
+if (Test-Path $cfg) {
+    $text = [IO.File]::ReadAllText($cfg, [Text.Encoding]::UTF8)
+    $from = "devices.`"$shipped`""
+    $to = "devices.`"$mouse`""
+    if ($mouse -and $mouse -ne $shipped -and $text.Contains($from) -and -not $text.Contains("$to.action_ring")) {
+        $backup = "$cfg.antes-do-mouse"
+        Copy-Item $cfg $backup -Force
+        [IO.File]::WriteAllText($cfg, $text.Replace($from, $to), $utf8)
+        Write-Host "Config passado para o teu mouse (o anterior ficou em $(Split-Path $backup -Leaf))."
+    } else {
+        Write-Host 'Mantendo o teu config.toml (prompts, repositórios e ajustes continuam como estão).'
+    }
+} else {
+    New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+    $template = if ($here -and (Test-Path (Join-Path $here 'config-template.toml'))) {
+        [IO.File]::ReadAllText((Join-Path $here 'config-template.toml'), [Text.Encoding]::UTF8)
+    } else {
+        (Invoke-WebRequest -Uri "$raw/config-template.toml" -UseBasicParsing).Content
+    }
+    $device = if ($mouse) { $mouse } else { $shipped }
+    $text = $template.Replace('__DEVICE__', $device).Replace('__LOGOS__', $logos.Replace('\', '/'))
+    [IO.File]::WriteAllText($cfg, $text, $utf8)
+    Write-Host "Config criado em $cfg"
+}
+
 Step 'Abrindo o OpenLogi'
 Start-Process (Join-Path $base 'OpenLogi.exe')
 Start-Sleep -Seconds 8
-& $exe api reload | Out-Null
+$reloaded = & $exe api reload | ConvertFrom-Json -ErrorAction SilentlyContinue
+if ($backup -and -not $reloaded.ok) {
+    Copy-Item $backup $cfg -Force
+    & $exe api reload | Out-Null
+    Write-Host "O config com o teu mouse não carregou; voltei o anterior ($(Split-Path $backup -Leaf))." -ForegroundColor Yellow
+}
 Write-Host 'Teste: o mouse deve vibrar duas vezes.'
 & $exe api haptic --pattern done | Out-Null
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
