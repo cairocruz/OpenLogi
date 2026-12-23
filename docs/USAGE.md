@@ -304,7 +304,11 @@ The agent writes every keyboard's lighting again shortly after the
 foreground app changes, because Windows Dynamic Lighting can hand a Logitech
 G keyboard to another controller on a window switch. Turning Dynamic
 Lighting off for the keyboard (Settings, Personalization, Dynamic Lighting)
-avoids the brief flash of the other lighting.
+avoids the brief flash of the other lighting. Every few seconds it also
+checks, reading only, that each lit keyboard still shows its lighting, and
+writes it again when another program took the keys, keys that slept woke on
+their own lighting, or a write failed. A keyboard that stops answering, such
+as one asleep, is checked less often until it answers again.
 
 Claude Code reports to it through `openlogi claude-hook`, which reads one
 hook's JSON on stdin, prints nothing and always exits with status 0. Run it

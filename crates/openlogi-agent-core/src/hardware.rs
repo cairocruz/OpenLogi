@@ -45,6 +45,7 @@ mod context;
 mod disable_keys;
 mod light;
 mod rgb_control;
+mod shown;
 mod write_order;
 
 pub use context::HardwareContext;
@@ -489,6 +490,26 @@ impl DeviceOp {
         self,
         lighting: &Lighting,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.lighting_job(lighting, Pass::Write)
+    }
+
+    /// [`Self::lighting`] for the keeper: show `lighting` again only if the
+    /// keys lost it — a write that failed or never ran, or `0x8071` control
+    /// another program took or the keys dropped on waking. A lighting that
+    /// hands the keys back is left alone. Its failure, such as a keyboard
+    /// asleep, is the caller's to report.
+    pub fn keep_lighting(
+        self,
+        lighting: &Lighting,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.lighting_job(lighting, Pass::Keep)
+    }
+
+    fn lighting_job(
+        self,
+        lighting: &Lighting,
+        pass: Pass,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
@@ -501,7 +522,7 @@ impl DeviceOp {
         } = self.access;
         let route = self.route.clone();
         let lighting = lighting.clone();
-        openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
+        let job = move |cancel: openlogi_hid::lighting::LightingCancellation| async move {
             let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
                 .await
                 .map_err(|_| WriteError::RequestTimedOut {
@@ -510,9 +531,11 @@ impl DeviceOp {
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }
-            let write = match lighting_action(&lighting, Instant::now()) {
-                LightingAction::Show(write) => write,
-                LightingAction::HandBack => {
+            let write = match (lighting_action(&lighting, Instant::now()), pass) {
+                (LightingAction::Show(write), _) => write,
+                (LightingAction::HandBack, Pass::Keep) => return Ok(()),
+                (LightingAction::HandBack, Pass::Write) => {
+                    shown::SHOWN.forget(&route);
                     // Never claimed this session: the keys already show their
                     // own lighting.
                     let Some((connection, lease)) = ticket.take(&route) else {
@@ -529,18 +552,61 @@ impl DeviceOp {
                 }
             };
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = write
+            if pass == Pass::Keep {
+                let shown = shown::SHOWN.get(&route);
+                match shown::keep(write, shown) {
+                    shown::Keep::Trust => return Ok(()),
+                    shown::Keep::Check(lease) => {
+                        let kept = openlogi_hid::write::rgb_control_kept(&channel, &lease, || {
+                            device_io.allows_io() && registry.is_current(&channel)
+                        })
+                        .await?;
+                        if kept {
+                            return Ok(());
+                        }
+                        if shown.is_some_and(|showing| !showing.may_rewrite(Instant::now())) {
+                            debug!(%route, "the keys lost their lighting again right after a rewrite");
+                            return Ok(());
+                        }
+                        info!(%route, "the keys lost their lighting — writing it again");
+                    }
+                    shown::Keep::Write => {
+                        info!(%route, "the keys missed their lighting — writing it again");
+                    }
+                }
+            }
+            let written = write
                 .apply_on(
                     &channel,
                     || cancel.is_cancelled(),
                     || device_io.allows_io() && registry.is_current(&channel),
                 )
-                .await?;
+                .await;
+            let lease = match written {
+                Ok(lease) => lease,
+                Err(error) => {
+                    shown::SHOWN.forget(&route);
+                    return Err(error);
+                }
+            };
+            let rewritten = (pass == Pass::Keep).then(Instant::now);
+            shown::SHOWN.record(
+                &route,
+                shown::Showing {
+                    write,
+                    lease,
+                    rewritten,
+                },
+            );
             if let Some(lease) = lease {
                 ticket.record(&route, channel.downgrade(), lease);
             }
             Ok(())
-        })
+        };
+        match pass {
+            Pass::Write => openlogi_hid::lighting::LightingJob::spawn(&self.route, job),
+            Pass::Keep => openlogi_hid::lighting::LightingJob::spawn_quiet(&self.route, job),
+        }
     }
 
     /// Return `lease` to the firmware through `connection`, the one the claim
@@ -1770,6 +1836,15 @@ fn lit(color: openlogi_core::color::Rgb, lighting: &Lighting) -> (u8, u8, u8) {
     let scale =
         |c: u8| u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c);
     (scale(r), scale(g), scale(b))
+}
+
+/// Whether a lighting job writes, or writes only what the keys lost.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Show the lighting now.
+    Write,
+    /// Show it again only if the keys lost it.
+    Keep,
 }
 
 /// What a lighting job does to show a [`Lighting`].

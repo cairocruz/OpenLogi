@@ -20,6 +20,7 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod armed_session;
+mod lighting_keeper;
 mod transition;
 
 use std::sync::Arc;
@@ -336,6 +337,10 @@ impl Armed {
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
+        tokio::spawn(lighting_keeper::run(
+            Arc::clone(&running.orchestrator),
+            running.shared.clone(),
+        ));
         let mut ring = running.inputs.ring.subscribe();
 
         info!("openlogi-agent started");
