@@ -310,6 +310,10 @@ writes it again when another program took the keys, keys that slept woke on
 their own lighting, or a write failed. A keyboard that stops answering, such
 as one asleep, is checked less often until it answers again.
 
+The agent log records each hook it receives and each time it writes a
+keyboard's lighting again. A hook that could not reach the agent leaves a line
+in `claude-hook.log`, in the same directory as the agent log.
+
 Claude Code reports to it through `openlogi claude-hook`, which reads one
 hook's JSON on stdin, prints nothing and always exits with status 0. Run it
 in the background (`"async": true`) for `SessionStart`, `UserPromptSubmit`,
