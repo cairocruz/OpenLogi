@@ -52,6 +52,29 @@ impl LightingJob {
         F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), WriteError>>,
     {
+        Self::start(route, Failure::Warned, operation)
+    }
+
+    /// [`Self::spawn`] for a transaction whose caller reports its failure,
+    /// such as a periodic check that finds a keyboard asleep: the worker logs
+    /// a failure at debug rather than warning on every check.
+    pub fn spawn_quiet<F, Fut>(route: &DeviceRoute, operation: F) -> Result<Self, WriteError>
+    where
+        F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), WriteError>>,
+    {
+        Self::start(route, Failure::LeftToCaller, operation)
+    }
+
+    fn start<F, Fut>(
+        route: &DeviceRoute,
+        failure: Failure,
+        operation: F,
+    ) -> Result<Self, WriteError>
+    where
+        F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), WriteError>>,
+    {
         let lock = LIGHTING_LOCKS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -80,9 +103,14 @@ impl LightingJob {
                         message: error.to_string(),
                     }),
                 };
-                match &result {
-                    Ok(()) => debug!(%route, "lighting transaction completed"),
-                    Err(error) => warn!(%route, ?error, "lighting transaction failed"),
+                match (&result, failure) {
+                    (Ok(()), _) => debug!(%route, "lighting transaction completed"),
+                    (Err(error), Failure::Warned) => {
+                        warn!(%route, ?error, "lighting transaction failed");
+                    }
+                    (Err(error), Failure::LeftToCaller) => {
+                        debug!(%route, ?error, "lighting transaction failed");
+                    }
                 }
                 // A cancelled/detached requester may have dropped its receiver.
                 let _ = sender.send(result);
@@ -129,6 +157,15 @@ impl Drop for LightingJob {
             cancel.store(true, Ordering::Release);
         }
     }
+}
+
+/// Who reports a transaction that failed.
+#[derive(Clone, Copy)]
+enum Failure {
+    /// The worker, as a warning: nobody else hears of it.
+    Warned,
+    /// The caller, which waits for the result.
+    LeftToCaller,
 }
 
 fn timed_out() -> WriteError {
