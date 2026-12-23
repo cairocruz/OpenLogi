@@ -71,6 +71,10 @@ const KEYS_PER_FRAME: u8 = 0x0e;
 //
 // Zones are paced apart because the controller can drop closely-spaced reports.
 const FRAME_GAP: Duration = Duration::from_millis(8);
+/// How long a lighting write or hand-back may spend reading before it gives
+/// up. A Bluetooth keyboard idling between connection events can take most
+/// of a second to answer each request.
+const LIGHTING_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Which HID++ lighting path drives a solid keyboard colour. [`Auto`] is what
 /// the GUI/agent use; the explicit variants exist for the `diag` A/B test.
@@ -203,7 +207,7 @@ impl LightingWrite {
     ///
     /// The owner MUST poll to completion and serialize lighting transactions on
     /// this route. Do not wrap this future in `timeout` or abort its task. Reads
-    /// have a five-second overall deadline; a started RGB native write drains
+    /// have a ten-second overall deadline; a started RGB native write drains
     /// before cancellation/deadline errors trigger rollback. Its response and
     /// the rollback response each have the channel's own bounded wait. A native
     /// write that never completes cannot safely release ownership on a timer.
@@ -219,7 +223,7 @@ impl LightingWrite {
         available: impl Fn() -> bool,
     ) -> Result<Option<RgbControlLease>, WriteError> {
         let scope = WriteScope {
-            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+            deadline: tokio::time::Instant::now() + LIGHTING_DEADLINE,
             cancelled,
             available,
         };
@@ -335,7 +339,7 @@ impl LightingWrite {
 
 /// Hand `lease` back to the firmware on `shared`, as a long-lived host does
 /// when it leaves. `available` must reject retired publications and suspended
-/// host I/O. Bounded by the same five-second read deadline as a write.
+/// host I/O. Bounded by the same ten-second read deadline as a write.
 ///
 /// The owner MUST poll to completion and hold the route's lighting lock, as
 /// for [`LightingWrite::apply_on`].
@@ -345,7 +349,7 @@ pub async fn release_rgb_control(
     available: impl Fn() -> bool,
 ) -> Result<(), WriteError> {
     let scope = WriteScope {
-        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        deadline: tokio::time::Instant::now() + LIGHTING_DEADLINE,
         cancelled: || false,
         available,
     };
@@ -355,7 +359,7 @@ pub async fn release_rgb_control(
 /// Whether the device on `shared` still shows the write that returned
 /// `lease`: its clusters under this host's control and, for an animation,
 /// held at full power. A long-lived host writes again on `false`. Read-only,
-/// and bounded by a two-second deadline, short enough that a check of a
+/// and bounded by a four-second deadline, short enough that a check of a
 /// keyboard asleep does not hold back a write queued behind it for long.
 ///
 /// The owner MUST hold the route's lighting lock, as for
@@ -366,7 +370,7 @@ pub async fn rgb_control_kept(
     available: impl Fn() -> bool,
 ) -> Result<bool, WriteError> {
     let scope = WriteScope {
-        deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+        deadline: tokio::time::Instant::now() + Duration::from_secs(4),
         cancelled: || false,
         available,
     };
