@@ -23,6 +23,26 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
 function Step($text) { Write-Host "`n> $text" -ForegroundColor Cyan }
 
+# Roda o openlogi.exe com prazo e devolve a saída, o erro e se deu certo:
+# nenhum passo do instalador fica esperando por ele para sempre.
+function Invoke-OpenLogi([string[]]$Arguments, [int]$Seconds = 15) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $exe
+    $start.Arguments = $Arguments -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($start)
+    $out = $process.StandardOutput.ReadToEndAsync()
+    $err = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit($Seconds * 1000)) {
+        try { $process.Kill() } catch { }
+        return [pscustomobject]@{ Ok = $false; Out = ''; Err = "o openlogi.exe não respondeu em $Seconds s" }
+    }
+    [pscustomobject]@{ Ok = ($process.ExitCode -eq 0); Out = $out.Result.Trim(); Err = $err.Result.Trim() }
+}
+
 Step 'Baixando o último build'
 $zip = Join-Path $tmp 'openlogi.zip'
 Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing
@@ -112,22 +132,22 @@ Step 'Achando o teu mouse'
 # O config é do mouse de quem instala. O agente sobe sozinho antes do app e
 # diz qual é (o que vibra, se houver mais de um).
 Start-Process (Join-Path $base 'openlogi-agent.exe')
-function Find-Mouse {
-    # Só aqui: no Windows PowerShell, um aviso em stderr com 'Stop' derruba o script.
-    $ErrorActionPreference = 'Continue'
-    $found = & $exe mouse-key 2>$null
-    if ($LASTEXITCODE -eq 0 -and $found) { "$found".Trim() }
-}
 $mouse = $null
-foreach ($try in 1..30) {
+$why = $null
+$deadline = (Get-Date).AddSeconds(45)
+Write-Host -NoNewline 'Procurando'
+while (-not $mouse -and (Get-Date) -lt $deadline) {
     Start-Sleep -Seconds 1
-    $mouse = Find-Mouse
-    if ($mouse) { break }
+    Write-Host -NoNewline '.'
+    $found = Invoke-OpenLogi 'mouse-key' -Seconds 10
+    if ($found.Ok -and $found.Out) { $mouse = $found.Out } else { $why = $found.Err }
 }
+Write-Host ''
 if ($mouse) {
     Write-Host "Mouse: $mouse"
 } else {
     Write-Host 'Não achei o mouse (desligado ou dormindo?). Liga ele e roda o instalador de novo para o anel valer nele.' -ForegroundColor Yellow
+    if ($why) { Write-Host "Motivo: $why" }
 }
 
 Step 'Config'
@@ -164,13 +184,16 @@ if (Test-Path $cfg) {
 Step 'Abrindo o OpenLogi'
 Start-Process (Join-Path $base 'OpenLogi.exe')
 Start-Sleep -Seconds 8
-$reloaded = & $exe api reload | ConvertFrom-Json -ErrorAction SilentlyContinue
+$reloaded = $null
+try { $reloaded = (Invoke-OpenLogi 'api', 'reload').Out | ConvertFrom-Json } catch { }
 if ($backup -and -not $reloaded.ok) {
     Copy-Item $backup $cfg -Force
-    & $exe api reload | Out-Null
+    Invoke-OpenLogi 'api', 'reload' | Out-Null
     Write-Host "O config com o teu mouse não carregou; voltei o anterior ($(Split-Path $backup -Leaf))." -ForegroundColor Yellow
 }
 Write-Host 'Teste: o mouse deve vibrar duas vezes.'
-& $exe api haptic --pattern done | Out-Null
+if (-not (Invoke-OpenLogi 'api', 'haptic', '--pattern', 'done').Ok) {
+    Write-Host 'Não vibrou agora; tente de novo em alguns segundos.'
+}
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "`nPronto." -ForegroundColor Green

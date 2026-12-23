@@ -24,7 +24,7 @@ curl -fL --progress-bar -o "$TMP/openlogi.zip" "$ZIP_URL"
 python3 -m zipfile -e "$TMP/openlogi.zip" "$TMP/app"
 
 step "Fechando o OpenLogi"
-taskkill.exe /F /IM OpenLogi.exe /IM openlogi-agent.exe /IM openlogi-overlay.exe /IM openlogi-quickask.exe >/dev/null 2>&1 || true
+timeout 20 taskkill.exe /F /IM OpenLogi.exe /IM openlogi-agent.exe /IM openlogi-overlay.exe /IM openlogi-quickask.exe </dev/null >/dev/null 2>&1 || true
 sleep 1
 
 step "Instalando em C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo"
@@ -44,18 +44,31 @@ fi
 
 step "Achando o teu mouse"
 # O config é do mouse de quem instala. O agente sobe sozinho antes do app e
-# diz qual é (o que vibra, se houver mais de um).
-(cd /mnt/c && cmd.exe /c start "" "C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo\\openlogi-agent.exe" >/dev/null 2>&1)
+# diz qual é (o que vibra, se houver mais de um). Toda chamada ao Windows tem
+# prazo e não lê o terminal: nenhum passo fica esperando para sempre.
+(cd /mnt/c && timeout 15 cmd.exe /c start "" "C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo\\openlogi-agent.exe" </dev/null >/dev/null 2>&1) || true
 MOUSE=""
-for _ in $(seq 30); do
+WHY=""
+DEADLINE=$((SECONDS + 45))
+printf 'Procurando'
+while [ -z "$MOUSE" ] && [ "$SECONDS" -lt "$DEADLINE" ]; do
   sleep 1
-  MOUSE="$("$BASE/bin/openlogi.exe" mouse-key 2>/dev/null | tr -d '\r' || true)"
-  [ -n "$MOUSE" ] && break
+  printf '.'
+  OUT="$(timeout 10 "$BASE/bin/openlogi.exe" mouse-key </dev/null 2>"$TMP/mouse.err")" && STATUS=0 || STATUS=$?
+  if [ "$STATUS" -eq 0 ] && [ -n "$OUT" ]; then
+    MOUSE="$(printf '%s' "$OUT" | tr -d '\r')"
+  elif [ "$STATUS" -eq 124 ]; then
+    WHY="o openlogi.exe não respondeu em 10 s"
+  else
+    WHY="$(tr -d '\r' <"$TMP/mouse.err" | tail -n 1)"
+  fi
 done
+echo
 if [ -n "$MOUSE" ]; then
   echo "Mouse: $MOUSE"
 else
   echo "Não achei o mouse (desligado ou dormindo?). Liga ele e roda o instalador de novo para o anel valer nele."
+  if [ -n "$WHY" ]; then echo "Motivo: $WHY"; fi
 fi
 
 step "Config"
@@ -75,9 +88,9 @@ else
 fi
 
 step "Abrindo o OpenLogi"
-(cd /mnt/c && cmd.exe /c start "" "C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo\\OpenLogi.exe" >/dev/null 2>&1)
+(cd /mnt/c && timeout 15 cmd.exe /c start "" "C:\\Users\\$WINUSER\\AppData\\Local\\OpenLogi-Cairo\\OpenLogi.exe" </dev/null >/dev/null 2>&1) || true
 sleep 8
-"$BASE/bin/openlogi.exe" api reload >/dev/null 2>&1 || true
+timeout 15 "$BASE/bin/openlogi.exe" api reload </dev/null >/dev/null 2>&1 || true
 echo "Teste: o mouse deve vibrar duas vezes."
-"$BASE/bin/openlogi.exe" api haptic --pattern "done" >/dev/null 2>&1 || echo "Não vibrou agora; tente de novo em alguns segundos."
+timeout 15 "$BASE/bin/openlogi.exe" api haptic --pattern "done" </dev/null >/dev/null 2>&1 || echo "Não vibrou agora; tente de novo em alguns segundos."
 printf '\n\033[32mPronto.\033[0m\n'
