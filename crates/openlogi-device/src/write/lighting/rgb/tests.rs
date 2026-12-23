@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use openlogi_core::color::Rgb;
 
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
-use crate::write::lighting::rgb::RgbControlLease;
+use crate::write::lighting::rgb::{PowerModes, RgbControlLease};
 use crate::write::{
     HidppFeatureErrorKind, HidppOperation, LightEffect, LightingMethod, LightingWrite, WriteError,
-    release_rgb_control,
+    release_rgb_control, rgb_control_kept,
 };
 use crate::{DeviceRoute, SharedChannel};
 use hidpp::feature::rgb_effects::{EventsNotificationFlags, SwControlFlags};
@@ -86,11 +86,13 @@ const UNIT: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
 /// The unit ID of another device paired to the same receiver slot.
 const OTHER_UNIT: [u8; 4] = [1, 2, 3, 4];
 
+/// The lease a steady colour takes over `control` on `device`.
 fn lease(control: u8, device: Option<[u8; 4]>) -> RgbControlLease {
     RgbControlLease {
         control: SwControlFlags::from_bits_retain(control),
         events: EventsNotificationFlags::from_bits_retain(PREVIOUS[2]),
         device,
+        power: PowerModes::Firmware,
     }
 }
 
@@ -848,4 +850,127 @@ async fn rgb_each_animation_writes_its_own_effect_and_parameters() {
             assert_eq!(report[16], 1, "{effect:?}: volatile, full power");
         }
     }
+}
+
+/// `response`, but the device reports `control` as its control flags and
+/// `mode` as its RGB power mode.
+fn reporting(control: u8, mode: u8) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let mut reply = response(request)?;
+        if request[2] == 8 && request[4] == 0 {
+            match request[3] >> 4 {
+                5 => reply[5] = control,
+                8 => reply[5] = mode,
+                _ => {}
+            }
+        }
+        Some(reply)
+    }
+}
+
+/// Any `0x8071` request that changes the device: an effect, or a set of the
+/// control flags, power mode or power-mode configuration.
+fn changes_the_lights(request: &[u8]) -> bool {
+    request[2] == 8 && (request[3] >> 4 == 1 || request[4] == 1)
+}
+
+#[tokio::test]
+async fn rgb_a_steady_colour_is_kept_while_its_clusters_stay_claimed() {
+    let steady = lease(PREVIOUS[1], Some(UNIT));
+    for (control, kept) in [(0x81, true), (0x83, true), (0x82, false), (0, false)] {
+        let (shared, handle) = device(reporting(control, 2)).await;
+        assert_eq!(
+            rgb_control_kept(&shared, &steady, || true).await.unwrap(),
+            kept,
+            "control {control:#04x}"
+        );
+        assert!(
+            !handle
+                .written_reports()
+                .iter()
+                .any(|r| changes_the_lights(r)),
+            "a check only reads"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rgb_an_animation_is_kept_only_with_the_power_modes_held_at_full_power() {
+    let animation = RgbControlLease {
+        power: PowerModes::Host,
+        ..lease(PREVIOUS[1], Some(UNIT))
+    };
+    for (control, mode, kept, why) in [
+        (0x83, 1, true, "held at full power"),
+        (0x83, 2, false, "dimmed to power save"),
+        (0x83, 3, false, "turned off"),
+        (0x81, 1, false, "the power modes went back to the firmware"),
+        (0x82, 1, false, "the clusters went back to the firmware"),
+    ] {
+        let (shared, handle) = device(reporting(control, mode)).await;
+        assert_eq!(
+            rgb_control_kept(&shared, &animation, || true)
+                .await
+                .unwrap(),
+            kept,
+            "{why}"
+        );
+        assert!(
+            !handle
+                .written_reports()
+                .iter()
+                .any(|r| changes_the_lights(r)),
+            "a check only reads"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rgb_a_check_the_device_refuses_is_an_error_not_a_loss() {
+    let (shared, _) = device(|request| {
+        if request[2] == 8 && request[3] >> 4 == 5 {
+            return Some(feature_error(request, 9));
+        }
+        response(request)
+    })
+    .await;
+    let error = rgb_control_kept(&shared, &lease(PREVIOUS[1], Some(UNIT)), || true)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            WriteError::HidppFeature {
+                feature_hex: 0x8071,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn rgb_a_check_without_device_access_sends_nothing() {
+    let (shared, handle) = device(response).await;
+    let error = rgb_control_kept(&shared, &lease(PREVIOUS[1], Some(UNIT)), || false)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::DeviceNotFound), "{error:?}");
+    assert!(handle.written_reports().is_empty());
+}
+
+#[tokio::test]
+async fn rgb_an_animation_lease_records_the_power_modes_it_holds() {
+    let (shared, _) = device(listing(0x0a, response)).await;
+    let lease = breathing_write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        lease,
+        Some(RgbControlLease {
+            power: PowerModes::Host,
+            ..self::lease(PREVIOUS[1], Some(UNIT))
+        })
+    );
 }

@@ -158,7 +158,7 @@ pub enum LightEffect {
 }
 
 /// One complete lighting transaction, including RGB ownership rollback.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LightingWrite {
     /// Preferred protocol path. Only [`LightingMethod::Auto`] plays an
     /// effect; the explicit paths show the colour steady.
@@ -338,6 +338,27 @@ pub async fn release_rgb_control(
         available,
     };
     rgb::release(shared.channel(), shared.device_index(), lease, &scope).await
+}
+
+/// Whether the device on `shared` still shows the write that returned
+/// `lease`: its clusters under this host's control and, for an animation,
+/// held at full power. A long-lived host writes again on `false`. Read-only,
+/// and bounded by a two-second deadline, short enough that a check of a
+/// keyboard asleep does not hold back a write queued behind it for long.
+///
+/// The owner MUST hold the route's lighting lock, as for
+/// [`LightingWrite::apply_on`].
+pub async fn rgb_control_kept(
+    shared: &SharedChannel,
+    lease: &RgbControlLease,
+    available: impl Fn() -> bool,
+) -> Result<bool, WriteError> {
+    let scope = WriteScope {
+        deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+        cancelled: || false,
+        available,
+    };
+    rgb::kept(shared.channel(), shared.device_index(), lease, &scope).await
 }
 
 /// What a zone walk does after the caller has looked at the lit zone.

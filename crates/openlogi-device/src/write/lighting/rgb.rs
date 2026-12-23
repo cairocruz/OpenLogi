@@ -120,6 +120,8 @@ pub struct RgbControlLease {
     control: SwControlFlags,
     events: EventsNotificationFlags,
     device: Option<[u8; 4]>,
+    /// Who the write left the power modes to, for [`kept`] to check.
+    power: PowerModes,
 }
 
 impl RgbControlLease {
@@ -384,6 +386,7 @@ impl RgbEngine {
             control: previous.control,
             events: previous.events,
             device: self.unit,
+            power,
         })
     }
 }
@@ -440,6 +443,44 @@ pub(super) async fn release(
         .map_err(classify)?;
     debug!(index, "returned 0x8071 cluster control to the firmware");
     Ok(())
+}
+
+/// Whether the device still shows what the write that took `lease` left on
+/// it: every cluster under software control and, for an animation, the power
+/// modes held at full power. Another program taking the lights, or keys that
+/// slept and woke with their own lighting, clear that. Read-only: a device
+/// that does not answer is an error, never `false`.
+pub(super) async fn kept(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    lease: &RgbControlLease,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<bool, WriteError> {
+    let feature = scope
+        .read(async {
+            let mut device = device(channel, index).await?;
+            open_feature::<RgbEffectsFeature>(&mut device).await
+        })
+        .await?;
+    scope.check()?;
+    let held = scope
+        .read(async { feature.get_sw_control().await.map_err(classify) })
+        .await?
+        .control;
+    if !held.contains(SwControlFlags::ALL_CLUSTERS) {
+        return Ok(false);
+    }
+    if lease.power == PowerModes::Firmware {
+        return Ok(true);
+    }
+    if !held.contains(SwControlFlags::POWER_MODES) {
+        return Ok(false);
+    }
+    scope.check()?;
+    let mode = scope
+        .read(async { feature.get_power_mode().await.map_err(classify) })
+        .await?;
+    Ok(mode == RgbPowerMode::FullRgb)
 }
 
 async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
