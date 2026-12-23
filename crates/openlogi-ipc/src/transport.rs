@@ -4,7 +4,9 @@
 //! pipe on Windows, so the agent (server) and GUI (client) share a single code
 //! path. The agent [`bind`]s a listener; the GUI [`connect`]s a stream; each
 //! connection is wrapped in a tarpc `serde_transport` `Transport` with the same
-//! length-delimited + bincode framing on both ends (see [`wrap`]).
+//! length-delimited + bincode framing on both ends (see [`wrap`]). What differs
+//! per OS — the endpoint's name, what a listener needs in place, and how a
+//! connect waits — lives in `transport/{unix,windows}.rs`.
 //!
 //! This replaces the previous Unix-domain-socket-only `tarpc::serde_transport::unix`
 //! path, which did not compile on Windows.
@@ -12,11 +14,20 @@
 use std::io;
 
 use interprocess::local_socket::ListenerOptions;
-use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::tokio::{Listener, Stream};
 use serde::{Serialize, de::DeserializeOwned};
 use tarpc::serde_transport::Transport;
 use tarpc::tokio_serde::formats::Bincode;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+use windows as platform;
 
 /// Resolve the IPC endpoint name.
 ///
@@ -32,21 +43,7 @@ use tarpc::tokio_serde::formats::Bincode;
 /// Fails if the home directory can't be resolved (Unix) or the platform rejects
 /// the name.
 pub fn endpoint_name() -> io::Result<interprocess::local_socket::Name<'static>> {
-    #[cfg(unix)]
-    {
-        use interprocess::local_socket::{GenericFilePath, ToFsName};
-        openlogi_core::paths::agent_socket_path()
-            .map_err(|e| io::Error::other(e.to_string()))?
-            .to_fs_name::<GenericFilePath>()
-    }
-    #[cfg(windows)]
-    {
-        use interprocess::local_socket::{GenericNamespaced, ToNsName};
-        // A fixed per-machine pipe name. The default DACL grants the creating
-        // user + administrators, which is acceptable for a single-user desktop;
-        // per-user isolation on a shared machine is a future hardening point.
-        "openlogi-agent.sock".to_ns_name::<GenericNamespaced>()
-    }
+    platform::endpoint_name()
 }
 
 /// Bind the agent's IPC listener.
@@ -64,27 +61,22 @@ pub fn endpoint_name() -> io::Result<interprocess::local_socket::Name<'static>> 
 /// Fails if the endpoint name can't be resolved, the socket directory can't be
 /// created (Unix), or the listener can't be created.
 pub fn bind() -> io::Result<Listener> {
-    // On Unix the socket is a filesystem path; ensure its directory exists.
-    #[cfg(unix)]
-    if let Some(parent) = openlogi_core::paths::agent_socket_path()
-        .map_err(|e| io::Error::other(e.to_string()))?
-        .parent()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
     ListenerOptions::new()
-        .name(endpoint_name()?)
+        .name(platform::listener_name()?)
         .try_overwrite(true)
         .create_tokio()
 }
 
 /// Connect a client stream to the agent's IPC endpoint.
 ///
+/// Whatever this waits on is a future: the handshake's timeout cancels it,
+/// and no thread outlives the attempt.
+///
 /// # Errors
 ///
 /// Fails if the endpoint name can't be resolved or the agent isn't listening.
 pub async fn connect() -> io::Result<Stream> {
-    Stream::connect(endpoint_name()?).await
+    platform::connect().await
 }
 
 /// Wrap a connected local-socket [`Stream`] in a tarpc transport with the
