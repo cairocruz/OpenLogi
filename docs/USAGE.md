@@ -142,6 +142,13 @@ Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
 the running agent to load the file again. The command takes no device ID and
 does not write the file. Use it without `--save`.
 
+`openlogi mouse-key` prints the `config.toml` key of the connected mouse, the
+one with haptic feedback first, so an installer can write a config template for
+the user's own mouse. It is not part of the JSON API: the key carries the
+mouse's serial, which `api devices` keeps out of its output. It fails, with the
+reason on stderr, while the agent is not running, its inventory is still
+scanning, or no online mouse reported an identity.
+
 ### Output and compatibility
 
 After arguments parse, stdout contains exactly one JSON object and a newline.

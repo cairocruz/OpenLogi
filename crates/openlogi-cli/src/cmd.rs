@@ -14,6 +14,7 @@ pub mod fixture;
 mod input_monitoring;
 pub mod light;
 pub mod list;
+pub mod mouse_key;
 pub mod snapshot;
 
 #[derive(Debug, Subcommand)]
@@ -44,6 +45,9 @@ pub enum Command {
     /// Claude Code lighting theme. Prints nothing and always succeeds, so a
     /// hook never gets in Claude Code's way.
     ClaudeHook(claude_hook::ClaudeHookArgs),
+    /// Print the configuration key of the connected mouse (the one with
+    /// haptic feedback first), for an installer writing a config for it.
+    MouseKey(mouse_key::MouseKeyArgs),
 }
 
 impl Command {
@@ -66,6 +70,7 @@ impl Command {
             Self::Fixture(cmd) => cmd.run().await?,
             Self::Light(cmd) => cmd.run().await?,
             Self::ClaudeHook(args) => claude_hook::run(args).await,
+            Self::MouseKey(args) => return Ok(mouse_key::run(args).await),
         }
         Ok(ExitCode::SUCCESS)
     }
