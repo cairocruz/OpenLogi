@@ -157,9 +157,16 @@ pub struct ClaudeSessions {
 
 impl ClaudeSessions {
     /// Record `event` from `session`, stamped `at_ms` when its hook ran and
-    /// heard at `now`. A hook older than the session's latest changes
-    /// nothing: hooks run in the background and can arrive out of order.
-    pub fn report(&mut self, session: &str, event: ClaudeHookEvent, at_ms: u64, now: Instant) {
+    /// heard at `now`, and say whether it was taken. A hook older than the
+    /// session's latest changes nothing: hooks run in the background and can
+    /// arrive out of order.
+    pub fn report(
+        &mut self,
+        session: &str,
+        event: ClaudeHookEvent,
+        at_ms: u64,
+        now: Instant,
+    ) -> bool {
         self.sessions
             .retain(|_, kept| now.saturating_duration_since(kept.since) < FORGET_AFTER);
         if self
@@ -167,7 +174,7 @@ impl ClaudeSessions {
             .get(session)
             .is_some_and(|latest| at_ms < latest.at_ms)
         {
-            return;
+            return false;
         }
         let look = match event {
             // An ended session is kept at rest until it is forgotten, so a
@@ -188,6 +195,7 @@ impl ClaudeSessions {
                 at_ms,
             },
         );
+        true
     }
 
     /// The most urgent look any session shows at `now`.
@@ -215,7 +223,7 @@ impl ClaudeSessions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Repaint {
     /// Show this look on every keyboard on the theme; `None` when they
-    /// already show the current one.
+    /// already show the current one and the hook began nothing new.
     pub look: Option<ClaudeLook>,
     /// Call [`ClaudeLights::wake`] at this instant; `None` when no earlier
     /// wake is already owed.
@@ -236,15 +244,45 @@ struct Lights {
     armed: Option<Instant>,
 }
 
+/// Whether the keys are painted when the look is the one already handed out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paint {
+    /// Only for a changed look: a tool finishing mid-turn would otherwise
+    /// restart the fade every few seconds.
+    IfChanged,
+    /// Every time. A prompt, a question and the end of a turn each begin
+    /// what the keys show, so a write lost before (to a keyboard asleep or
+    /// another program holding its lights) is made again.
+    Always,
+}
+
+impl Paint {
+    const fn after(event: ClaudeHookEvent) -> Self {
+        match event {
+            ClaudeHookEvent::Prompt
+            | ClaudeHookEvent::Permission
+            | ClaudeHookEvent::Stop
+            | ClaudeHookEvent::Failure => Self::Always,
+            ClaudeHookEvent::SessionStart
+            | ClaudeHookEvent::ToolDone
+            | ClaudeHookEvent::Idle
+            | ClaudeHookEvent::SessionEnd => Self::IfChanged,
+        }
+    }
+}
+
 impl Lights {
-    fn repaint(&mut self, now: Instant) -> Repaint {
+    fn repaint(&mut self, now: Instant, paint: Paint) -> Repaint {
         let look = self.sessions.look(now);
-        let fresh = self.painted != Some(look);
+        let fresh = paint == Paint::Always || self.painted != Some(look);
         self.painted = Some(look);
+        // A wake owed for a moment already past never ran. Waiting on it
+        // would stop every timed look for good.
+        let owed = self.armed.filter(|armed| *armed > now);
         let wake_at = self
             .sessions
             .changes_at(now)
-            .filter(|at| self.armed.is_none_or(|armed| *at < armed));
+            .filter(|at| owed.is_none_or(|armed| *at < armed));
         if wake_at.is_some() {
             self.armed = wake_at;
         }
@@ -269,8 +307,12 @@ impl ClaudeLights {
         now: Instant,
     ) -> Repaint {
         let mut lights = self.lock();
-        lights.sessions.report(session, event, at_ms, now);
-        lights.repaint(now)
+        let paint = if lights.sessions.report(session, event, at_ms, now) {
+            Paint::after(event)
+        } else {
+            Paint::IfChanged
+        };
+        lights.repaint(now, paint)
     }
 
     /// The wake asked for at `at` has come, at `now`: say what the keyboards
@@ -280,7 +322,7 @@ impl ClaudeLights {
         if lights.armed == Some(at) {
             lights.armed = None;
         }
-        lights.repaint(now)
+        lights.repaint(now, Paint::IfChanged)
     }
 
     /// The look keyboards on the theme show at `now`, for a write that

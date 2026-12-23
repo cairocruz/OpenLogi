@@ -683,12 +683,24 @@ impl Agent for AgentServer {
     }
 
     async fn claude_hook(self, _: Context, session: String, event: ClaudeHookEvent, at_ms: u64) {
-        debug!(?event, "claude_hook");
-        let repaint = CLAUDE_LIGHTS.report(&session, event, at_ms, Instant::now());
-        self.paint_claude_look(repaint.look).await;
-        if let Some(at) = repaint.wake_at {
-            self.wake_claude_lights(at);
-        }
+        let now = Instant::now();
+        let repaint = CLAUDE_LIGHTS.report(&session, event, at_ms, now);
+        info!(
+            ?event,
+            session = session.get(..8).unwrap_or(&session),
+            look = ?CLAUDE_LIGHTS.look(now),
+            painted = repaint.look.is_some(),
+            "Claude Code hook"
+        );
+        // Not part of the request: a hook command that stops waiting cancels
+        // it, and a paint or wake dropped there would leave the keys on a look
+        // already counted as shown.
+        tokio::spawn(async move {
+            self.paint_claude_look(repaint.look).await;
+            if let Some(at) = repaint.wake_at {
+                self.wake_claude_lights(at);
+            }
+        });
     }
 }
 

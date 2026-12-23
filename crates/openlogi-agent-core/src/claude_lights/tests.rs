@@ -192,7 +192,7 @@ fn only_an_active_look_shows_over_the_keys() {
 }
 
 #[test]
-fn the_keyboards_are_repainted_only_when_the_look_changes() {
+fn a_tool_hook_repaints_only_when_the_look_changes() {
     let lights = ClaudeLights::default();
     let now = Instant::now();
     assert_eq!(
@@ -263,5 +263,60 @@ fn a_wake_after_the_session_moved_on_only_asks_for_the_next_one() {
             look: None,
             wake_at: Some(now + WORKING_FOR),
         }
+    );
+}
+
+#[test]
+fn every_step_of_a_turn_repaints_even_on_the_same_look() {
+    let lights = ClaudeLights::default();
+    let now = Instant::now();
+    for (at_ms, event, look) in [
+        (1, Prompt, ClaudeLook::Working),
+        (2, Prompt, ClaudeLook::Working),
+        (3, Permission, ClaudeLook::Asking),
+        (4, Permission, ClaudeLook::Asking),
+        (5, Stop, ClaudeLook::Finished),
+        (6, Stop, ClaudeLook::Finished),
+        (7, Failure, ClaudeLook::Failed),
+        (8, Failure, ClaudeLook::Failed),
+    ] {
+        assert_eq!(
+            lights.report("a", event, at_ms, now).look,
+            Some(look),
+            "{event:?} at {at_ms}"
+        );
+    }
+}
+
+#[test]
+fn a_hook_that_arrives_late_repaints_nothing() {
+    let lights = ClaudeLights::default();
+    let now = Instant::now();
+    lights.report("a", Prompt, 5, now);
+    assert_eq!(
+        lights.report("a", Stop, 4, now),
+        Repaint {
+            look: None,
+            wake_at: None,
+        },
+        "older than the prompt it follows"
+    );
+    assert_eq!(lights.look(now), ClaudeLook::Working);
+}
+
+#[test]
+fn a_wake_that_never_ran_does_not_hold_back_the_next_one() {
+    let lights = ClaudeLights::default();
+    let now = Instant::now();
+    // Owed at the end of the flash, but nothing calls `wake` for it.
+    let lost = lights.report("a", Stop, 1, now).wake_at.unwrap();
+    let later = lost + 5 * MS;
+    assert_eq!(
+        lights.report("a", Stop, 2, later),
+        Repaint {
+            look: Some(ClaudeLook::Finished),
+            wake_at: Some(later + FINISHED_FOR),
+        },
+        "the next flash still ends"
     );
 }
